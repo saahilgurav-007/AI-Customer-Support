@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from logging.config import fileConfig
+import logging
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
@@ -13,7 +14,7 @@ import app.models  # noqa: F401  -- ensure models are registered on Base.metadat
 
 config = context.config
 
-if config.config_file_name is not None:
+if config.config_file_name is not None and not getattr(logging.getLogger(), "_dmax_configured", False):
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # If caller (e.g. pytest) didn't override sqlalchemy.url from alembic.ini default,

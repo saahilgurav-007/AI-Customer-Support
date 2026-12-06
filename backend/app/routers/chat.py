@@ -405,7 +405,7 @@ async def chat(request: Request, body: ChatRequest):
                 yield _sse_event("delta", {"text": fallback})
             final_status = "complete"
         except LLMTimeoutOrNetworkError as exc:
-            logger.error("LLM timeout/network error: %s", exc)
+            logger.error("LLM timeout/network error: %s", sanitize_error_text(str(exc)))
             if accumulated:
                 final_status = "partial"
             else:

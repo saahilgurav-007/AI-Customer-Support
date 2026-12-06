@@ -2,6 +2,9 @@ import { RateLimitErrorInfo } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
+export const FRIENDLY_CONNECTION_ERROR = "Connection lost. Please try again.";
+export const FRIENDLY_RATE_LIMIT_ERROR = "I'm getting a lot of requests. Please wait a moment.";
+
 export interface SessionTokenResult {
   token: string;
   expires_at: string;
@@ -24,12 +27,17 @@ export class RateLimitError extends Error {
 }
 
 export async function fetchSessionToken(): Promise<SessionTokenResult> {
-  const res = await fetch(`${API_BASE}/api/session`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/api/session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch {
+    throw new Error(FRIENDLY_CONNECTION_ERROR);
+  }
   if (!res.ok) {
-    throw new Error(`Failed to initialize session (${res.status})`);
+    throw new Error(FRIENDLY_CONNECTION_ERROR);
   }
   return res.json();
 }
@@ -51,19 +59,25 @@ export async function streamChat(
   },
   handlers: StreamChatHandlers
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/chat`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${params.token}`,
-    },
-    body: JSON.stringify({
-      conversation_id: params.conversationId,
-      client_message_id: params.clientMessageId,
-      message: params.message,
-    }),
-    signal: params.signal,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${params.token}`,
+      },
+      body: JSON.stringify({
+        conversation_id: params.conversationId,
+        client_message_id: params.clientMessageId,
+        message: params.message,
+      }),
+      signal: params.signal,
+    });
+  } catch (err) {
+    if ((err as Error)?.name === "AbortError") throw err;
+    throw new Error(FRIENDLY_CONNECTION_ERROR);
+  }
 
   if (res.status === 401) {
     throw new SessionExpiredError();
@@ -71,25 +85,21 @@ export async function streamChat(
 
   if (res.status === 429) {
     const retryHeader = Number(res.headers.get("Retry-After") || "5");
-    let detail = "Too many requests. Please wait a moment and try again.";
-    try {
-      const body = await res.json();
-      if (body?.detail) detail = String(body.detail);
-    } catch {
-      // ignore JSON parse failure
-    }
     throw new RateLimitError({
-      message: detail,
+      message: FRIENDLY_RATE_LIMIT_ERROR,
       retryAfter: Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : 5,
     });
   }
 
   if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
+    if (res.status >= 500) {
+      throw new Error(FRIENDLY_CONNECTION_ERROR);
+    }
+    let detail = FRIENDLY_CONNECTION_ERROR;
     try {
       const body = await res.json();
-      if (body?.detail) {
-        detail = typeof body.detail === "string" ? body.detail : "Invalid message input.";
+      if (body?.detail && typeof body.detail === "string") {
+        detail = body.detail;
       }
     } catch {
       // ignore
@@ -98,12 +108,14 @@ export async function streamChat(
   }
 
   if (!res.body) {
-    throw new Error("Streaming response body is empty.");
+    throw new Error(FRIENDLY_CONNECTION_ERROR);
   }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
+  let receivedDone = false;
+  let receivedErrorEvent = false;
 
   const processBlock = (block: string) => {
     const lines = block.split(/\r?\n/);
@@ -131,29 +143,44 @@ export async function streamChat(
       if (typeof parsed.text === "string") {
         handlers.onDelta(parsed.text);
       }
-    } else if (eventName === "done" && handlers.onDone) {
-      handlers.onDone(
-        parsed as { status: "complete" | "partial" | "error"; message_id?: string | null }
-      );
-    } else if (eventName === "error" && handlers.onErrorEvent) {
-      handlers.onErrorEvent(parsed as { code: string; message: string });
+    } else if (eventName === "done") {
+      receivedDone = true;
+      if (handlers.onDone) {
+        handlers.onDone(
+          parsed as { status: "complete" | "partial" | "error"; message_id?: string | null }
+        );
+      }
+    } else if (eventName === "error") {
+      receivedErrorEvent = true;
+      if (handlers.onErrorEvent) {
+        handlers.onErrorEvent(parsed as { code: string; message: string });
+      }
     }
   };
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
 
-    let sepIdx: number;
-    while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
-      const block = buffer.slice(0, sepIdx).trim();
-      buffer = buffer.slice(sepIdx + 2);
-      if (block) processBlock(block);
+      let sepIdx: number;
+      while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
+        const block = buffer.slice(0, sepIdx).trim();
+        buffer = buffer.slice(sepIdx + 2);
+        if (block) processBlock(block);
+      }
     }
+  } catch (err) {
+    if ((err as Error)?.name === "AbortError") throw err;
+    throw new Error(FRIENDLY_CONNECTION_ERROR);
   }
 
   if (buffer.trim()) {
     processBlock(buffer.trim());
+  }
+
+  if (!receivedDone && !receivedErrorEvent) {
+    throw new Error(FRIENDLY_CONNECTION_ERROR);
   }
 }

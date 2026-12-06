@@ -123,5 +123,7 @@ def create_app(
 
 def __getattr__(name: str):
     if name == "app":
-        return create_app()
+        app_instance = create_app()
+        globals()["app"] = app_instance
+        return app_instance
     raise AttributeError(name)

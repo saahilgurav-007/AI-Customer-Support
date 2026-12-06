@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   fetchSessionToken,
+  FRIENDLY_CONNECTION_ERROR,
+  FRIENDLY_RATE_LIMIT_ERROR,
   RateLimitError,
   SessionExpiredError,
   streamChat,
@@ -28,6 +30,11 @@ export function ChatApp() {
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [retryTarget, setRetryTarget] = useState<{
+    text: string;
+    userMsgId: string;
+    assistantMsgId: string;
+  } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
 
@@ -60,6 +67,7 @@ export function ChatApp() {
     setConversationId(null);
     setMessages([]);
     setBannerError(null);
+    setRetryTarget(null);
   }, []);
 
   const sendMessage = useCallback(
@@ -68,6 +76,7 @@ export function ChatApp() {
       if (!activeToken) return;
 
       setBannerError(null);
+      setRetryTarget(null);
       const clientMessageId = createId();
       const userMsgId = createId();
       const assistantMsgId = createId();
@@ -112,22 +121,33 @@ export function ChatApp() {
                     : m
                 )
               );
+              if (done.status === "partial" || done.status === "error") {
+                setBannerError(FRIENDLY_CONNECTION_ERROR);
+                setRetryTarget({ text, userMsgId, assistantMsgId });
+              }
             },
             onErrorEvent: (errEv) => {
+              const isRateLimit = errEv.code === "rate_limit";
+              const isOutputBlocked = errEv.code === "output_blocked";
+              const friendlyBanner = isRateLimit
+                ? FRIENDLY_RATE_LIMIT_ERROR
+                : FRIENDLY_CONNECTION_ERROR;
               setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantMsgId
-                    ? {
-                        ...m,
-                        content:
-                          errEv.code === "output_blocked"
-                            ? errEv.message
-                            : m.content || errEv.message,
-                        status: "error",
-                      }
-                    : m
-                )
+                prev.map((m) => {
+                  if (m.id !== assistantMsgId) return m;
+                  if (isOutputBlocked) {
+                    return { ...m, content: errEv.message, status: "error" };
+                  }
+                  if (m.content.length > 0) {
+                    return { ...m, status: "partial" };
+                  }
+                  return { ...m, content: friendlyBanner, status: "error" };
+                })
               );
+              if (!isOutputBlocked) {
+                setBannerError(friendlyBanner);
+                setRetryTarget({ text, userMsgId, assistantMsgId });
+              }
             },
           }
         );
@@ -147,23 +167,44 @@ export function ChatApp() {
         }
       } catch (err) {
         if ((err as Error)?.name === "AbortError") {
-          return;
-        }
-        if (err instanceof RateLimitError) {
-          setBannerError(`${err.message} (Retry in ~${err.retryAfter}s)`);
-          setMessages((prev) => prev.filter((m) => m.id !== assistantMsgId));
-        } else {
-          const msg =
-            err instanceof Error && err.message
-              ? err.message
-              : "Something went wrong. Please try again.";
+          if (abortRef.current !== controller) {
+            return;
+          }
           setMessages((prev) =>
             prev.map((m) =>
               m.id === assistantMsgId
-                ? { ...m, content: m.content || msg, status: "error" }
+                ? m.content.length > 0
+                  ? { ...m, status: "partial" }
+                  : { ...m, content: FRIENDLY_CONNECTION_ERROR, status: "error" }
                 : m
             )
           );
+          setBannerError(FRIENDLY_CONNECTION_ERROR);
+          setRetryTarget({ text, userMsgId, assistantMsgId });
+          return;
+        }
+        if (err instanceof RateLimitError) {
+          setBannerError(FRIENDLY_RATE_LIMIT_ERROR);
+          setMessages((prev) => {
+            const target = prev.find((m) => m.id === assistantMsgId);
+            if (target && target.content.length > 0) {
+              return prev.map((m) => (m.id === assistantMsgId ? { ...m, status: "partial" } : m));
+            }
+            return prev.filter((m) => m.id !== assistantMsgId);
+          });
+          setRetryTarget({ text, userMsgId, assistantMsgId });
+        } else {
+          setBannerError(FRIENDLY_CONNECTION_ERROR);
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== assistantMsgId) return m;
+              if (m.content.length > 0) {
+                return { ...m, status: "partial" };
+              }
+              return { ...m, content: FRIENDLY_CONNECTION_ERROR, status: "error" };
+            })
+          );
+          setRetryTarget({ text, userMsgId, assistantMsgId });
         }
       } finally {
         setIsStreaming(false);
@@ -174,6 +215,21 @@ export function ChatApp() {
     },
     [token, conversationId, initSession]
   );
+
+  const handleRetry = useCallback(() => {
+    if (!retryTarget) {
+      if (status === "error") {
+        void initSession();
+      }
+      return;
+    }
+    const { text, userMsgId, assistantMsgId } = retryTarget;
+    setRetryTarget(null);
+    setMessages((prev) =>
+      prev.filter((m) => m.id !== userMsgId && m.id !== assistantMsgId)
+    );
+    void sendMessage(text);
+  }, [retryTarget, status, initSession, sendMessage]);
 
   return (
     <div
@@ -200,11 +256,12 @@ export function ChatApp() {
           }}
         >
           <span>{bannerError}</span>
-          {status === "error" && (
+          {(retryTarget !== null || status === "error") && (
             <button
               type="button"
-              onClick={() => initSession()}
-              className="min-h-[44px] px-2.5 underline font-medium shrink-0 cursor-pointer"
+              onClick={handleRetry}
+              disabled={isStreaming}
+              className="min-h-[44px] px-2.5 underline font-medium shrink-0 cursor-pointer disabled:opacity-50"
             >
               Retry
             </button>

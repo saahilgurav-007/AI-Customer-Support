@@ -41,7 +41,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
             className="block mt-1 text-xs opacity-80"
             style={{ color: isUser ? "var(--on-primary)" : "var(--text-muted)" }}
           >
-            (Response interrupted)
+            (Incomplete response)
           </span>
         )}
       </div>

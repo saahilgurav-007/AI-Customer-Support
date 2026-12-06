@@ -448,6 +448,24 @@ def test_startup_logs_traffic_limits_and_default_reminder(tmp_path):
         app_logger.setLevel(prev_level)
 
 
+def test_support_v2_prompt_loads_and_contains_canary_placeholder():
+    from app.prompts import load_system_prompt
+
+    v2_path = BACKEND_DIR / "prompts" / "support_v2.md"
+    assert v2_path.exists()
+    raw = v2_path.read_text(encoding="utf-8")
+    assert "{{CANARY}}" in raw
+
+    rendered = load_system_prompt(
+        app_name="DMax Assistant",
+        company_name="DMax",
+        canary="CANARY-UNITTEST01",
+    )
+    assert "CANARY-UNITTEST01" in rendered
+    assert "120 words" in rendered
+    assert "DMax Assistant" in rendered
+
+
 # --- 7. Secret scan script & .env.example check ---
 
 
