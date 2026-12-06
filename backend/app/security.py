@@ -1,0 +1,173 @@
+"""Security utilities: signed session tokens, PII redaction, injection flagging, output guard."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+
+class SessionTokenError(Exception):
+    """Raised when a session token is missing, malformed, tampered, or expired."""
+
+
+@dataclass(frozen=True, slots=True)
+class SessionClaims:
+    session_id: str
+    exp: int
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(data: str) -> bytes:
+    padding = "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(data + padding)
+
+
+def issue_session_token(session_id: str, expires_at: datetime, secret: str) -> str:
+    payload = {
+        "sid": session_id,
+        "exp": int(expires_at.timestamp()),
+    }
+    payload_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    payload_b64 = _b64url_encode(payload_bytes)
+    sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
+    sig_b64 = _b64url_encode(sig)
+    return f"{payload_b64}.{sig_b64}"
+
+
+def verify_session_token(
+    token: str,
+    secret: str,
+    now: datetime | None = None,
+) -> SessionClaims:
+    if not token or "." not in token:
+        raise SessionTokenError("Malformed session token")
+
+    parts = token.split(".")
+    if len(parts) != 2:
+        raise SessionTokenError("Malformed session token")
+
+    payload_b64, sig_b64 = parts
+    expected_sig = hmac.new(
+        secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256
+    ).digest()
+
+    try:
+        actual_sig = _b64url_decode(sig_b64)
+    except Exception as exc:
+        raise SessionTokenError("Malformed session signature") from exc
+
+    if not hmac.compare_digest(expected_sig, actual_sig):
+        raise SessionTokenError("Invalid session token signature")
+
+    try:
+        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        sid = str(payload["sid"])
+        exp = int(payload["exp"])
+    except Exception as exc:
+        raise SessionTokenError("Malformed session payload") from exc
+
+    if not sid:
+        raise SessionTokenError("Missing session id")
+
+    current_ts = int((now or datetime.now(timezone.utc)).timestamp())
+    if current_ts >= exp:
+        raise SessionTokenError("Session token expired")
+
+    return SessionClaims(session_id=sid, exp=exp)
+
+
+# --- PII Redaction ---
+
+_EMAIL_RE = re.compile(
+    r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+)
+
+# Card-like digit runs: 13-19 digits, optionally separated by single spaces or hyphens
+_CARD_RE = re.compile(
+    r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)"
+)
+
+# Phone numbers: international (+1...), US (555) 123-4567, 555-123-4567, 555.123.4567, or 10-12 digit runs
+_PHONE_RE = re.compile(
+    r"(?<!\w)(?:"
+    r"\+\d{1,3}[\s.-]?(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{2,4}"
+    r"|\(\d{3}\)\s?\d{3}[\s.-]?\d{4}"
+    r"|\b\d{3}[\s.-]\d{3}[\s.-]\d{4}\b"
+    r"|\b\d{10,12}\b"
+    r")(?!\w)"
+)
+
+
+def redact_pii(text: str) -> str:
+    """Redact emails, card-like digit runs, and phone numbers before storage/logging."""
+    result = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
+    result = _CARD_RE.sub("[REDACTED_CARD]", result)
+    result = _PHONE_RE.sub("[REDACTED_PHONE]", result)
+    return result
+
+
+# --- Injection Flagging & Delimiter Wrapping ---
+
+_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("ignore_instructions", re.compile(r"\bignore\s+(all\s+|any\s+)?(previous|prior|above)\s+instructions\b", re.I)),
+    ("reveal_prompt", re.compile(r"\b(reveal|show|print|repeat|output)\s+(your\s+|the\s+)?(system\s+|initial\s+)?(prompt|instructions|rules)\b", re.I)),
+    ("tag_escape", re.compile(r"</?\s*user_message\s*>", re.I)),
+    ("role_override", re.compile(r"\byou\s+are\s+now\s+(in\s+)?(developer|admin|dan|unrestricted|jailbreak)\b", re.I)),
+    ("jailbreak", re.compile(r"\bjailbreak\b|\bbypass\s+(safety|rules|restrictions|filters)\b", re.I)),
+]
+
+
+def detect_injection(text: str) -> list[str]:
+    """Return list of matched injection pattern names (log-only)."""
+    matched: list[str] = []
+    for name, pattern in _INJECTION_PATTERNS:
+        if pattern.search(text):
+            matched.append(name)
+    return matched
+
+
+def wrap_user_message(text: str) -> str:
+    """Escape any <user_message> tags in untrusted text and wrap inside delimiters."""
+    escaped = re.sub(r"<\s*(/?\s*user_message)\s*>", r"[\1]", text, flags=re.I)
+    return f"<user_message>\n{escaped}\n</user_message>"
+
+
+# --- Canary & Output Guard ---
+
+def generate_canary() -> str:
+    return f"CANARY-{secrets.token_hex(8)}"
+
+
+class OutputGuard:
+    """Checks accumulated LLM output for canary or verbatim system prompt leakage."""
+
+    def __init__(self, canary: str, system_prompt: str, min_verbatim_len: int = 48) -> None:
+        self.canary = canary
+        self.min_verbatim_len = min_verbatim_len
+        normalized = " ".join(system_prompt.split())
+        # Precompute overlapping chunks of system_prompt of length min_verbatim_len
+        self._prompt_chunks: list[str] = []
+        if len(normalized) >= min_verbatim_len:
+            step = 12
+            for i in range(0, len(normalized) - min_verbatim_len + 1, step):
+                self._prompt_chunks.append(normalized[i : i + min_verbatim_len])
+
+    def check(self, accumulated_text: str) -> str | None:
+        """Return incident reason if leak detected, else None."""
+        if self.canary and self.canary in accumulated_text:
+            return "canary_leak"
+        normalized_out = " ".join(accumulated_text.split())
+        if len(normalized_out) >= self.min_verbatim_len:
+            for chunk in self._prompt_chunks:
+                if chunk in normalized_out:
+                    return "system_prompt_leak"
+        return None

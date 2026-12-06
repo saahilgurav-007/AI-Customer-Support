@@ -1,0 +1,460 @@
+"""Chat streaming endpoint with auth, rate limiting, idempotency, PII redaction, and output guard."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
+
+from app.llm.base import (
+    ChatMessage,
+    LLMRateLimitError,
+    LLMSafetyBlockedError,
+    LLMTimeoutOrNetworkError,
+    UsageInfo,
+)
+from app.logging_config import request_id_var
+from app.models import Conversation, Message, SessionRecord, UsageLog
+from app.security import (
+    OutputGuard,
+    SessionTokenError,
+    detect_injection,
+    redact_pii,
+    verify_session_token,
+    wrap_user_message,
+)
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+class ChatRequest(BaseModel):
+    conversation_id: str | None = Field(default=None, max_length=64)
+    client_message_id: str = Field(..., min_length=1, max_length=128)
+    message: str = Field(..., min_length=1, max_length=1000)
+
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("Message cannot be empty.")
+        if len(stripped) > 1000:
+            raise ValueError("Message cannot exceed 1000 characters.")
+        return stripped
+
+    @field_validator("client_message_id")
+    @classmethod
+    def validate_client_message_id(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("client_message_id cannot be empty.")
+        return stripped
+
+
+def _sse_event(event: str, data: dict[str, object]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _estimate_tokens_for_trimming(text: str) -> int:
+    return max(1, len(text) // 4)
+
+
+def _extract_bearer_token(request: Request) -> str:
+    auth = request.headers.get("Authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return ""
+
+
+def _rate_limit_response(detail: str, retry_after: int) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        content={"detail": detail, "retry_after": retry_after},
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+@router.post("/api/chat")
+async def chat(request: Request, body: ChatRequest):
+    settings = request.app.state.settings
+    session_factory = request.app.state.session_factory
+    traffic = request.app.state.traffic
+    provider = request.app.state.llm_provider
+    system_prompt = request.app.state.system_prompt
+    canary = request.app.state.canary
+    req_id = request_id_var.get("-")
+
+    # 1. Verify session token
+    token = _extract_bearer_token(request)
+    try:
+        claims = verify_session_token(token, settings.SESSION_SECRET)
+    except SessionTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+        ) from exc
+
+    session_id = claims.session_id
+    client_ip = request.client.host if request.client else "unknown"
+
+    with session_factory() as db:
+        session_record = db.get(SessionRecord, session_id)
+        if session_record is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session not found",
+            )
+        exp = session_record.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) >= exp:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session expired",
+            )
+        session_tokens_used = session_record.tokens_used
+
+    # 2. Rate limits (per session & per IP)
+    allowed_sess, retry_sess = traffic.session_limiter.allow(session_id)
+    if not allowed_sess:
+        with session_factory() as db:
+            db.add(
+                UsageLog(
+                    request_id=req_id,
+                    session_id=session_id,
+                    status="rate_limited",
+                    flagged=False,
+                )
+            )
+            db.commit()
+        return _rate_limit_response(
+            "You are sending messages too quickly. Please wait a moment and try again.",
+            retry_sess,
+        )
+
+    allowed_ip, retry_ip = traffic.ip_limiter.allow(client_ip)
+    if not allowed_ip:
+        with session_factory() as db:
+            db.add(
+                UsageLog(
+                    request_id=req_id,
+                    session_id=session_id,
+                    status="rate_limited",
+                    flagged=False,
+                )
+            )
+            db.commit()
+        return _rate_limit_response(
+            "Too many requests from your network. Please wait a moment and try again.",
+            retry_ip,
+        )
+
+    # 3. Idempotency check (duplicate client_message_id returns stored result)
+    with session_factory() as db:
+        existing_user_msg = db.execute(
+            select(Message)
+            .join(Conversation, Message.conversation_id == Conversation.id)
+            .where(
+                Conversation.session_id == session_id,
+                Message.client_message_id == body.client_message_id,
+                Message.role == "user",
+            )
+        ).scalar_one_or_none()
+
+        if existing_user_msg is not None:
+            assistant_reply = db.execute(
+                select(Message).where(
+                    Message.conversation_id == existing_user_msg.conversation_id,
+                    Message.client_message_id == f"{body.client_message_id}:assistant",
+                    Message.role == "assistant",
+                )
+            ).scalar_one_or_none()
+
+            conv_id = existing_user_msg.conversation_id
+
+            async def replay_stream() -> AsyncIterator[str]:
+                yield _sse_event(
+                    "meta",
+                    {"conversation_id": conv_id, "request_id": req_id, "cached": True},
+                )
+                if assistant_reply is not None and assistant_reply.content:
+                    yield _sse_event("delta", {"text": assistant_reply.content})
+                yield _sse_event(
+                    "done",
+                    {
+                        "status": assistant_reply.status if assistant_reply else "complete",
+                        "message_id": assistant_reply.id if assistant_reply else None,
+                        "cached": True,
+                    },
+                )
+
+            return StreamingResponse(replay_stream(), media_type="text/event-stream")
+
+    # 4. Session token budget & global daily cap
+    if session_tokens_used >= settings.SESSION_TOKEN_BUDGET:
+        with session_factory() as db:
+            db.add(
+                UsageLog(
+                    request_id=req_id,
+                    session_id=session_id,
+                    status="budget_exceeded",
+                    flagged=False,
+                )
+            )
+            db.commit()
+        return _rate_limit_response(
+            "Session token budget reached. Please start a new session to continue.",
+            60,
+        )
+
+    allowed_daily, retry_daily = traffic.daily_cap.allow()
+    if not allowed_daily:
+        with session_factory() as db:
+            db.add(
+                UsageLog(
+                    request_id=req_id,
+                    session_id=session_id,
+                    status="daily_cap",
+                    flagged=False,
+                )
+            )
+            db.commit()
+        return _rate_limit_response(
+            "Daily service capacity reached. Please try again tomorrow.",
+            retry_daily,
+        )
+
+    # 5. Flag injection patterns (log only) & redact PII
+    injection_hits = detect_injection(body.message)
+    flagged = len(injection_hits) > 0
+    if flagged:
+        logger.warning("Prompt injection pattern detected: %s", ",".join(injection_hits))
+
+    clean_message = redact_pii(body.message)
+
+    # 6. Load or create conversation, trim history to HISTORY_TOKEN_BUDGET, store user message
+    with session_factory() as db:
+        if body.conversation_id:
+            conv = db.execute(
+                select(Conversation).where(
+                    Conversation.id == body.conversation_id,
+                    Conversation.session_id == session_id,
+                )
+            ).scalar_one_or_none()
+            if conv is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Conversation not found",
+                )
+        else:
+            conv = Conversation(
+                id=str(uuid.uuid4()),
+                session_id=session_id,
+            )
+            db.add(conv)
+            db.flush()
+
+        conversation_id = conv.id
+
+        prior_rows = (
+            db.execute(
+                select(Message)
+                .where(
+                    Message.conversation_id == conversation_id,
+                    Message.status.in_(["complete", "partial"]),
+                )
+                .order_by(Message.created_at.asc())
+            )
+            .scalars()
+            .all()
+        )
+
+        # Trim history from oldest so total fits within HISTORY_TOKEN_BUDGET
+        current_tokens = _estimate_tokens_for_trimming(clean_message)
+        budget_left = max(0, settings.HISTORY_TOKEN_BUDGET - current_tokens)
+        selected_history: list[ChatMessage] = []
+        for row in reversed(prior_rows):
+            if not row.content:
+                continue
+            cost = _estimate_tokens_for_trimming(row.content)
+            if cost > budget_left:
+                break
+            budget_left -= cost
+            content = wrap_user_message(row.content) if row.role == "user" else row.content
+            role = "user" if row.role == "user" else "assistant"
+            selected_history.append(ChatMessage(role=role, content=content))
+        selected_history.reverse()
+        selected_history.append(ChatMessage(role="user", content=wrap_user_message(clean_message)))
+
+        user_msg = Message(
+            id=str(uuid.uuid4()),
+            conversation_id=conversation_id,
+            client_message_id=body.client_message_id,
+            role="user",
+            content=clean_message,
+            status="complete",
+        )
+        db.add(user_msg)
+        db.commit()
+
+    # 7. Stream response under concurrency semaphore
+    output_guard = OutputGuard(canary=canary, system_prompt=system_prompt)
+    assistant_msg_id = str(uuid.uuid4())
+    assistant_client_id = f"{body.client_message_id}:assistant"
+
+    async def event_stream() -> AsyncIterator[str]:
+        nonlocal flagged
+        start_time = time.monotonic()
+        accumulated: list[str] = []
+        usage_info: UsageInfo | None = None
+        final_status = "complete"
+        saved = False
+
+        yield _sse_event(
+            "meta",
+            {"conversation_id": conversation_id, "request_id": req_id, "cached": False},
+        )
+
+        try:
+            async with traffic.llm_semaphore:
+                async for chunk in provider.stream_chat(system_prompt, selected_history):
+                    if chunk.delta:
+                        candidate_text = "".join(accumulated) + chunk.delta
+                        incident = output_guard.check(candidate_text)
+                        if incident is not None:
+                            logger.error("Output guard triggered: %s", incident)
+                            flagged = True
+                            final_status = "error"
+                            accumulated = [
+                                f"I cannot share that information. How else can I help you with {settings.COMPANY_NAME} or general tech questions?"
+                            ]
+                            yield _sse_event(
+                                "error",
+                                {
+                                    "code": "output_blocked",
+                                    "message": accumulated[0],
+                                },
+                            )
+                            break
+                        accumulated.append(chunk.delta)
+                        yield _sse_event("delta", {"text": chunk.delta})
+
+                    if chunk.done and chunk.usage is not None:
+                        usage_info = chunk.usage
+
+        except asyncio.CancelledError:
+            if accumulated:
+                final_status = "partial"
+            else:
+                final_status = "error"
+            raise
+        except LLMRateLimitError:
+            final_status = "error"
+            logger.warning("LLM rate limit after retries")
+            yield _sse_event(
+                "error",
+                {
+                    "code": "rate_limited",
+                    "message": "Our AI assistant is temporarily busy. Please try again in a moment.",
+                },
+            )
+        except LLMSafetyBlockedError as exc:
+            logger.warning("LLM safety/empty response: %s", exc.reason)
+            fallback = (
+                f"I'm sorry, I couldn't generate a response for that request. "
+                f"Please try rephrasing or contact {settings.COMPANY_NAME} support for help."
+            )
+            if not accumulated:
+                accumulated = [fallback]
+                yield _sse_event("delta", {"text": fallback})
+            final_status = "complete"
+        except LLMTimeoutOrNetworkError as exc:
+            logger.error("LLM timeout/network error: %s", exc)
+            if accumulated:
+                final_status = "partial"
+            else:
+                final_status = "error"
+                yield _sse_event(
+                    "error",
+                    {
+                        "code": "provider_error",
+                        "message": "Unable to reach the AI service right now. Please try again.",
+                    },
+                )
+        except Exception:
+            logger.exception("Unexpected streaming error")
+            if accumulated:
+                final_status = "partial"
+            else:
+                final_status = "error"
+                yield _sse_event(
+                    "error",
+                    {
+                        "code": "internal_error",
+                        "message": "Something went wrong while generating a response.",
+                    },
+                )
+        finally:
+            if not saved:
+                saved = True
+                latency_ms = int((time.monotonic() - start_time) * 1000)
+                stored_text = redact_pii("".join(accumulated)) if accumulated else ""
+                if not stored_text and final_status == "complete":
+                    final_status = "error"
+
+                in_tok = usage_info.input_tokens if usage_info else None
+                out_tok = usage_info.output_tokens if usage_info else None
+
+                with session_factory() as db:
+                    if stored_text:
+                        db.add(
+                            Message(
+                                id=assistant_msg_id,
+                                conversation_id=conversation_id,
+                                client_message_id=assistant_client_id,
+                                role="assistant",
+                                content=stored_text,
+                                status=final_status,
+                            )
+                        )
+                    if in_tok is not None or out_tok is not None:
+                        sess = db.get(SessionRecord, session_id)
+                        if sess is not None:
+                            sess.tokens_used += (in_tok or 0) + (out_tok or 0)
+
+                    db.add(
+                        UsageLog(
+                            request_id=req_id,
+                            session_id=session_id,
+                            input_tokens=in_tok,
+                            output_tokens=out_tok,
+                            latency_ms=latency_ms,
+                            status=final_status,
+                            flagged=flagged,
+                        )
+                    )
+                    db.commit()
+
+        yield _sse_event(
+            "done",
+            {
+                "status": final_status,
+                "message_id": assistant_msg_id if accumulated else None,
+                "usage": {
+                    "input_tokens": usage_info.input_tokens if usage_info else None,
+                    "output_tokens": usage_info.output_tokens if usage_info else None,
+                },
+            },
+        )
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
