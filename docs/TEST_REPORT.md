@@ -12,9 +12,9 @@ Command:
 Push-Location backend; .\.venv\Scripts\python.exe -m pytest -v; Pop-Location
 ```
 
-Result: **22 passed, 1 skipped in 6.70s** (0 warnings).
+Result: **25 passed, 1 skipped in 19.35s** (0 warnings).
 
-- `tests/test_api.py` (13/13 passed):
+- `tests/test_api.py` (16/16 passed):
   - `test_health`
   - `test_session_auth_required_tampered_and_expired`
   - `test_chat_validation`
@@ -28,6 +28,9 @@ Result: **22 passed, 1 skipped in 6.70s** (0 warnings).
   - `test_pii_redacted_before_db_storage`
   - `test_canary_leak_guard_stops_stream`
   - `test_injection_flagged_and_stays_inside_delimiters`
+  - `test_duplicate_client_message_id_after_error_returns_error_status`
+  - `test_history_trimming_respects_budget_and_starts_with_user`
+  - `test_stats_cli_runs_against_db`
 - `tests/test_security.py` (9/9 passed):
   - `test_config_requires_gemini_model`
   - `test_session_token_issue_verify_expiry_tamper`
@@ -48,7 +51,7 @@ Result: **22 passed, 1 skipped in 6.70s** (0 warnings).
 - **Type-check** (`npm.cmd run typecheck`): **PASS** (`tsc --noEmit`, exit code 0)
 - **Lint** (`npm.cmd run lint`): **PASS** (`eslint src`, exit code 0)
 - **Production build** (`npm.cmd run build`): **PASS** (`next build`, exit code 0)
-  - Route `/`: `4.13 kB`, **First Load JS: `107 kB`** (shared `103 kB`)
+  - Route `/`: `4.15 kB`, **First Load JS: `107 kB`** (shared `103 kB`)
 - **Contrast check** (`node frontend/scripts/check-contrast.mjs`): **PASS** (all 14 pairs >= 4.5:1):
   - Light mode:
     - `text (#0F172A)` on `background (#F7F9FC)`: **16.93:1**
