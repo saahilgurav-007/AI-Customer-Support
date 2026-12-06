@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, event, inspect
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
@@ -56,10 +56,8 @@ def get_db_session(session_factory: sessionmaker[Session]) -> Generator[Session,
 
 
 def ensure_database_migrated(engine: Engine, database_url: str) -> None:
-    """Run Alembic migrations automatically on first startup if schema is not initialized."""
-    if inspect(engine).has_table("sessions"):
-        return
-
+    """Run Alembic migrations to head on every startup (idempotent)."""
+    _ = engine
     from alembic import command
     from alembic.config import Config
 

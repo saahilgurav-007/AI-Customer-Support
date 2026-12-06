@@ -54,6 +54,25 @@ def create_app(
         session_factory=session_factory,
     )
 
+    default_daily_cap = Settings.model_fields["GLOBAL_DAILY_REQUEST_CAP"].default
+    default_rate_limit = Settings.model_fields["RATE_LIMIT_PER_MIN"].default
+    if (
+        cfg.GLOBAL_DAILY_REQUEST_CAP == default_daily_cap
+        or cfg.RATE_LIMIT_PER_MIN == default_rate_limit
+    ):
+        logger.info(
+            "Startup traffic config: GLOBAL_DAILY_REQUEST_CAP=%d, RATE_LIMIT_PER_MIN=%d "
+            "(reminder: still using default limit(s); adjust in backend/.env as needed)",
+            cfg.GLOBAL_DAILY_REQUEST_CAP,
+            cfg.RATE_LIMIT_PER_MIN,
+        )
+    else:
+        logger.info(
+            "Startup traffic config: GLOBAL_DAILY_REQUEST_CAP=%d, RATE_LIMIT_PER_MIN=%d",
+            cfg.GLOBAL_DAILY_REQUEST_CAP,
+            cfg.RATE_LIMIT_PER_MIN,
+        )
+
     app = FastAPI(title=cfg.APP_NAME, version="1.0.0")
 
     @app.exception_handler(HTTPException)

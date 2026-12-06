@@ -352,6 +352,102 @@ def test_fresh_clone_without_data_folder_auto_migrates(tmp_path):
     assert fresh_db.exists()
 
 
+def test_startup_upgrades_db_from_older_revision(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect
+
+    from tests.conftest import MockLLMProvider
+
+    db_path = tmp_path / "older_rev.db"
+    cfg = make_test_settings(db_path)
+
+    alembic_cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", cfg.DATABASE_URL)
+
+    # Start with a DB stamped at base (older than head)
+    command.stamp(alembic_cfg, "base")
+    head_rev = ScriptDirectory.from_config(alembic_cfg).get_current_head()
+    assert head_rev is not None
+
+    engine = create_engine(cfg.DATABASE_URL, future=True)
+    with engine.connect() as conn:
+        assert MigrationContext.configure(conn).get_current_revision() is None
+    engine.dispose()
+
+    # App startup must upgrade the DB to head
+    create_app(settings=cfg, llm_provider=MockLLMProvider())
+
+    engine = create_engine(cfg.DATABASE_URL, future=True)
+    with engine.connect() as conn:
+        assert MigrationContext.configure(conn).get_current_revision() == head_rev
+    assert inspect(engine).has_table("sessions")
+    engine.dispose()
+
+    # Subsequent startup on already-migrated DB must still invoke upgrade("head") idempotently
+    upgrade_calls: list[str] = []
+    real_upgrade = command.upgrade
+
+    def spy_upgrade(config_obj, revision, *args, **kwargs):
+        upgrade_calls.append(revision)
+        return real_upgrade(config_obj, revision, *args, **kwargs)
+
+    monkeypatch.setattr(command, "upgrade", spy_upgrade)
+    create_app(settings=cfg, llm_provider=MockLLMProvider())
+    assert upgrade_calls == ["head"]
+
+
+def test_startup_logs_traffic_limits_and_default_reminder(tmp_path):
+    import logging
+
+    from tests.conftest import MockLLMProvider
+
+    captured: list[str] = []
+
+    class ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured.append(self.format(record))
+
+    app_logger = logging.getLogger("app.main")
+    prev_level = app_logger.level
+    app_logger.setLevel(logging.INFO)
+    handler = ListHandler()
+    app_logger.addHandler(handler)
+    try:
+        # 1. Default limits: logs values and reminder
+        cfg_default = make_test_settings(
+            tmp_path / "default_limits.db", RATE_LIMIT_PER_MIN=15, GLOBAL_DAILY_REQUEST_CAP=500
+        )
+        create_app(settings=cfg_default, llm_provider=MockLLMProvider())
+        default_msgs = [m for m in captured if "Startup traffic config:" in m]
+        assert len(default_msgs) == 1
+        assert "GLOBAL_DAILY_REQUEST_CAP=500" in default_msgs[0]
+        assert "RATE_LIMIT_PER_MIN=15" in default_msgs[0]
+        assert "default" in default_msgs[0].lower()
+        assert cfg_default.GEMINI_API_KEY not in default_msgs[0]
+        assert cfg_default.SESSION_SECRET not in default_msgs[0]
+
+        captured.clear()
+
+        # 2. Custom limits: logs values without default reminder
+        cfg_custom = make_test_settings(
+            tmp_path / "custom_limits.db", RATE_LIMIT_PER_MIN=30, GLOBAL_DAILY_REQUEST_CAP=250
+        )
+        create_app(settings=cfg_custom, llm_provider=MockLLMProvider())
+        custom_msgs = [m for m in captured if "Startup traffic config:" in m]
+        assert len(custom_msgs) == 1
+        assert "GLOBAL_DAILY_REQUEST_CAP=250" in custom_msgs[0]
+        assert "RATE_LIMIT_PER_MIN=30" in custom_msgs[0]
+        assert "reminder" not in custom_msgs[0].lower()
+        assert cfg_custom.GEMINI_API_KEY not in custom_msgs[0]
+        assert cfg_custom.SESSION_SECRET not in custom_msgs[0]
+    finally:
+        app_logger.removeHandler(handler)
+        app_logger.setLevel(prev_level)
+
+
 # --- 7. Secret scan script & .env.example check ---
 
 
