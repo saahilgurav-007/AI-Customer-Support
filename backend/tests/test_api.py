@@ -433,3 +433,55 @@ def test_stats_cli_runs_against_db(make_client, monkeypatch, capsys):
     assert "Requests:        1" in out
     assert "Input tokens:    20" in out
     assert "Output tokens:   10" in out
+
+
+def test_stream_cancellation_releases_semaphore_and_saves_partial(make_client):
+    import asyncio
+    from app.llm.base import StreamChunk
+
+    class CancellingProvider:
+        def __init__(self) -> None:
+            self.cancel_on_call = True
+
+        async def stream_chat(self, system_prompt, messages):
+            if self.cancel_on_call:
+                yield StreamChunk(delta="Partial ")
+                raise asyncio.CancelledError()
+            yield StreamChunk(delta="Recovered", done=True)
+
+    provider = CancellingProvider()
+    client, app, _ = make_client(MAX_CONCURRENT_LLM_CALLS=1)
+    app.state.llm_provider = provider
+    token = _get_session_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # First call is cancelled mid-stream; TestClient may raise CancelledError or close stream
+    try:
+        client.post(
+            "/api/chat",
+            headers=headers,
+            json={"client_message_id": "cancel-1", "message": "hello"},
+        )
+    except asyncio.CancelledError:
+        pass
+
+    # Semaphore must be released back to 1
+    assert app.state.traffic.llm_semaphore._value == 1
+
+    # Partial reply must be saved with status="partial"
+    with app.state.session_factory() as db:
+        msgs = db.execute(select(Message).where(Message.role == "assistant")).scalars().all()
+        assert len(msgs) == 1
+        assert msgs[0].content == "Partial "
+        assert msgs[0].status == "partial"
+
+    # Subsequent request must be able to acquire the semaphore and succeed
+    provider.cancel_on_call = False
+    r2 = client.post(
+        "/api/chat",
+        headers=headers,
+        json={"client_message_id": "cancel-2", "message": "hello again"},
+    )
+    assert r2.status_code == 200
+    ev2 = _parse_sse(r2.text)
+    assert next(d for ev, d in ev2 if ev == "done")["status"] == "complete"

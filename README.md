@@ -62,7 +62,7 @@ Both the FastAPI app and Alembic resolve `DATABASE_URL` to the exact same absolu
 Start the backend server:
 
 ```powershell
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3
 ```
 
 Check today's usage stats:

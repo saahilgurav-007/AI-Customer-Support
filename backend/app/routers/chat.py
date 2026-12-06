@@ -335,6 +335,8 @@ async def chat(request: Request, body: ChatRequest):
         usage_info: UsageInfo | None = None
         final_status = "complete"
         saved = False
+        client_disconnected = False
+        shutdown_event: asyncio.Event | None = getattr(request.app.state, "shutdown_event", None)
 
         yield _sse_event(
             "meta",
@@ -344,6 +346,12 @@ async def chat(request: Request, body: ChatRequest):
         try:
             async with traffic.llm_semaphore:
                 async for chunk in provider.stream_chat(system_prompt, selected_history):
+                    if await request.is_disconnected() or (
+                        shutdown_event is not None and shutdown_event.is_set()
+                    ):
+                        client_disconnected = True
+                        final_status = "partial" if accumulated else "error"
+                        break
                     if chunk.delta:
                         candidate_text = "".join(accumulated) + chunk.delta
                         incident = output_guard.check(candidate_text)
@@ -369,6 +377,7 @@ async def chat(request: Request, body: ChatRequest):
                         usage_info = chunk.usage
 
         except asyncio.CancelledError:
+            client_disconnected = True
             if accumulated:
                 final_status = "partial"
             else:
@@ -470,6 +479,9 @@ async def chat(request: Request, body: ChatRequest):
                         )
                     )
                     db.commit()
+
+        if client_disconnected:
+            return
 
         yield _sse_event(
             "done",

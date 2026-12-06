@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 import logging
 import uuid
 
@@ -73,7 +75,17 @@ def create_app(
             cfg.RATE_LIMIT_PER_MIN,
         )
 
-    app = FastAPI(title=cfg.APP_NAME, version="1.0.0")
+    shutdown_event = asyncio.Event()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            shutdown_event.set()
+
+    app = FastAPI(title=cfg.APP_NAME, version="1.0.0", lifespan=lifespan)
+    app.state.shutdown_event = shutdown_event
 
     @app.exception_handler(HTTPException)
     async def http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
