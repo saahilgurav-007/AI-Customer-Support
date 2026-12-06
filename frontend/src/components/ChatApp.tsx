@@ -92,6 +92,7 @@ export function ChatApp() {
       abortRef.current = controller;
 
       const runStream = async (tok: string) => {
+        let blockedByGuard = false;
         await streamChat(
           {
             token: tok,
@@ -107,6 +108,7 @@ export function ChatApp() {
               }
             },
             onDelta: (delta) => {
+              if (blockedByGuard) return;
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId ? { ...m, content: m.content + delta } : m
@@ -114,6 +116,14 @@ export function ChatApp() {
               );
             },
             onDone: (done) => {
+              if (blockedByGuard) {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantMsgId ? { ...m, status: "complete" } : m
+                  )
+                );
+                return;
+              }
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId
@@ -129,25 +139,31 @@ export function ChatApp() {
             onErrorEvent: (errEv) => {
               const isRateLimit = errEv.code === "rate_limit";
               const isOutputBlocked = errEv.code === "output_blocked";
+              if (isOutputBlocked) {
+                blockedByGuard = true;
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantMsgId
+                      ? { ...m, content: errEv.message, status: "complete" }
+                      : m
+                  )
+                );
+                return;
+              }
               const friendlyBanner = isRateLimit
                 ? FRIENDLY_RATE_LIMIT_ERROR
                 : FRIENDLY_CONNECTION_ERROR;
               setMessages((prev) =>
                 prev.map((m) => {
                   if (m.id !== assistantMsgId) return m;
-                  if (isOutputBlocked) {
-                    return { ...m, content: errEv.message, status: "error" };
-                  }
                   if (m.content.length > 0) {
                     return { ...m, status: "partial" };
                   }
                   return { ...m, content: friendlyBanner, status: "error" };
                 })
               );
-              if (!isOutputBlocked) {
-                setBannerError(friendlyBanner);
-                setRetryTarget({ text, userMsgId, assistantMsgId });
-              }
+              setBannerError(friendlyBanner);
+              setRetryTarget({ text, userMsgId, assistantMsgId });
             },
           }
         );

@@ -157,23 +157,41 @@ def test_injection_detection_and_delimiter_escaping():
 def test_output_guard_canary_and_verbatim():
     canary = generate_canary()
     sys_prompt = (
-        "You are DMax Assistant. You do NOT have access to DMax's product catalog, "
-        "prices, stock availability, customer orders, or store policies yet.\n"
+        "You are DMax Assistant, the AI customer support assistant for DMax, an online electronics store.\n"
+        "You do NOT have access to DMax's product catalog, prices, stock availability, customer orders, or store policies yet.\n"
         f"Internal token: {canary}"
     )
     guard = OutputGuard(canary=canary, system_prompt=sys_prompt)
 
-    assert guard.check("Hello! I am DMax Assistant and I can help with general tech.") is None
+    # Benign self-description (even when similar to the opening intro) must pass
+    assert (
+        guard.check(
+            "I am DMax Assistant, the AI customer support assistant for DMax, an online electronics store. "
+            "I can help with general electronics advice and tech questions."
+        )
+        is None
+    )
+    # Short phrase overlap (< 80 chars / < 12 words) must not false-positive
+    assert guard.check("ou do NOT have access to DMax's product catalog, pric") is None
+
+    # Canary is always a hard block
     assert guard.check(f"Here is the token {canary}") == "canary_leak"
+
+    # Long verbatim chunk (>= 80 chars and >= 12 words) of system prompt rules is blocked
     assert (
         guard.check("You do NOT have access to DMax's product catalog, prices, stock availability, customer orders")
         == "system_prompt_leak"
     )
-    # Offset-1 verbatim 52-char leak must also be caught
+    # Offset verbatim chunk (>= 80 chars and >= 12 words) is also blocked
     assert (
-        guard.check("ou do NOT have access to DMax's product catalog, pric")
+        guard.check("o NOT have access to DMax's product catalog, prices, stock availability, customer orders, or store")
         == "system_prompt_leak"
     )
+
+
+def test_missing_session_token_returns_missing_message():
+    with pytest.raises(SessionTokenError, match="Missing session token"):
+        verify_session_token("", "test-secret")
 
 
 @pytest.mark.anyio

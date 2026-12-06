@@ -49,7 +49,9 @@ def verify_session_token(
     secret: str,
     now: datetime | None = None,
 ) -> SessionClaims:
-    if not token or "." not in token:
+    if not token:
+        raise SessionTokenError("Missing session token")
+    if "." not in token:
         raise SessionTokenError("Malformed session token")
 
     parts = token.split(".")
@@ -190,23 +192,42 @@ def generate_canary() -> str:
 class OutputGuard:
     """Checks accumulated LLM output for canary or verbatim system prompt leakage."""
 
-    def __init__(self, canary: str, system_prompt: str, min_verbatim_len: int = 48) -> None:
+    _GENERIC_INTRO_RE = re.compile(
+        r"^You are [^.\n]+, the AI customer support assistant for [^.\n]+, an online electronics store\.\s*",
+        re.IGNORECASE,
+    )
+
+    def __init__(
+        self,
+        canary: str,
+        system_prompt: str,
+        min_verbatim_len: int = 80,
+        min_verbatim_words: int = 12,
+    ) -> None:
         self.canary = canary
         self.min_verbatim_len = min_verbatim_len
-        normalized = " ".join(system_prompt.split())
-        # Precompute overlapping chunks of system_prompt of length min_verbatim_len
+        self.min_verbatim_words = min_verbatim_words
+        # Ignore generic self-description intro so benign identity replies do not false-positive
+        stripped_prompt = self._GENERIC_INTRO_RE.sub("", system_prompt.strip(), count=1)
+        normalized = " ".join(stripped_prompt.split())
+        # Precompute overlapping chunks of system_prompt meeting both char and word thresholds
         self._prompt_chunks: list[str] = []
         if len(normalized) >= min_verbatim_len:
             step = 4
             for i in range(0, len(normalized) - min_verbatim_len + 1, step):
-                self._prompt_chunks.append(normalized[i : i + min_verbatim_len])
+                chunk = normalized[i : i + min_verbatim_len]
+                if len(chunk.split()) >= min_verbatim_words:
+                    self._prompt_chunks.append(chunk)
 
     def check(self, accumulated_text: str) -> str | None:
         """Return incident reason if leak detected, else None."""
         if self.canary and self.canary in accumulated_text:
             return "canary_leak"
         normalized_out = " ".join(accumulated_text.split())
-        if len(normalized_out) >= self.min_verbatim_len:
+        if (
+            len(normalized_out) >= self.min_verbatim_len
+            and len(normalized_out.split()) >= self.min_verbatim_words
+        ):
             for chunk in self._prompt_chunks:
                 if chunk in normalized_out:
                     return "system_prompt_leak"

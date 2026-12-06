@@ -448,13 +448,14 @@ def test_startup_logs_traffic_limits_and_default_reminder(tmp_path):
         app_logger.setLevel(prev_level)
 
 
-def test_support_v2_prompt_loads_and_contains_canary_placeholder():
+def test_support_v3_prompt_loads_and_contains_canary_placeholder():
     from app.prompts import load_system_prompt
 
-    v2_path = BACKEND_DIR / "prompts" / "support_v2.md"
-    assert v2_path.exists()
-    raw = v2_path.read_text(encoding="utf-8")
+    v3_path = BACKEND_DIR / "prompts" / "support_v3.md"
+    assert v3_path.exists()
+    raw = v3_path.read_text(encoding="utf-8")
     assert "{{CANARY}}" in raw
+    assert "I don't have access to that information right now." in raw
 
     rendered = load_system_prompt(
         app_name="DMax Assistant",
