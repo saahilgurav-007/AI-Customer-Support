@@ -189,10 +189,20 @@ async def chat(request: Request, body: ChatRequest):
                 )
                 if assistant_reply is not None and assistant_reply.content:
                     yield _sse_event("delta", {"text": assistant_reply.content})
+                    reply_status = assistant_reply.status
+                else:
+                    reply_status = assistant_reply.status if assistant_reply else "error"
+                    yield _sse_event(
+                        "error",
+                        {
+                            "code": "cached_error",
+                            "message": "The previous attempt for this message failed. Please send a new message.",
+                        },
+                    )
                 yield _sse_event(
                     "done",
                     {
-                        "status": assistant_reply.status if assistant_reply else "complete",
+                        "status": reply_status,
                         "message_id": assistant_reply.id if assistant_reply else None,
                         "cached": True,
                     },
@@ -294,6 +304,8 @@ async def chat(request: Request, body: ChatRequest):
             role = "user" if row.role == "user" else "assistant"
             selected_history.append(ChatMessage(role=role, content=content))
         selected_history.reverse()
+        while selected_history and selected_history[0].role != "user":
+            selected_history.pop(0)
         selected_history.append(ChatMessage(role="user", content=wrap_user_message(clean_message)))
 
         user_msg = Message(

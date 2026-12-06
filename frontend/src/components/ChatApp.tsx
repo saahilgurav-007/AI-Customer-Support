@@ -119,7 +119,10 @@ export function ChatApp() {
                   m.id === assistantMsgId
                     ? {
                         ...m,
-                        content: m.content || errEv.message,
+                        content:
+                          errEv.code === "output_blocked"
+                            ? errEv.message
+                            : m.content || errEv.message,
                         status: "error",
                       }
                     : m

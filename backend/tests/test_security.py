@@ -106,6 +106,11 @@ def test_output_guard_canary_and_verbatim():
         guard.check("You do NOT have access to DMax's product catalog, prices, stock availability, customer orders")
         == "system_prompt_leak"
     )
+    # Offset-1 verbatim 52-char leak must also be caught
+    assert (
+        guard.check("ou do NOT have access to DMax's product catalog, pric")
+        == "system_prompt_leak"
+    )
 
 
 @pytest.mark.anyio

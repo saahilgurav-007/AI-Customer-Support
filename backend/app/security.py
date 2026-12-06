@@ -157,7 +157,7 @@ class OutputGuard:
         # Precompute overlapping chunks of system_prompt of length min_verbatim_len
         self._prompt_chunks: list[str] = []
         if len(normalized) >= min_verbatim_len:
-            step = 12
+            step = 4
             for i in range(0, len(normalized) - min_verbatim_len + 1, step):
                 self._prompt_chunks.append(normalized[i : i + min_verbatim_len])
 

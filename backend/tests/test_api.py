@@ -354,3 +354,82 @@ def test_injection_flagged_and_stays_inside_delimiters(make_client, mock_provide
     with app.state.session_factory() as db:
         log = db.execute(select(UsageLog)).scalar_one()
         assert log.flagged is True
+
+
+def test_duplicate_client_message_id_after_error_returns_error_status(make_client, mock_provider):
+    client, _, _ = make_client()
+    token = _get_session_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    mock_provider.next_behavior = "raise_timeout"
+    r1 = client.post(
+        "/api/chat",
+        headers=headers,
+        json={"client_message_id": "err-dup-1", "message": "hello"},
+    )
+    assert r1.status_code == 200
+    ev1 = _parse_sse(r1.text)
+    assert next(d for ev, d in ev1 if ev == "done")["status"] == "error"
+
+    mock_provider.next_behavior = "happy"
+    r2 = client.post(
+        "/api/chat",
+        headers=headers,
+        json={"client_message_id": "err-dup-1", "message": "hello"},
+    )
+    assert r2.status_code == 200
+    assert len(mock_provider.calls) == 1
+    ev2 = _parse_sse(r2.text)
+    assert any(ev == "error" and d["code"] == "cached_error" for ev, d in ev2)
+    assert next(d for ev, d in ev2 if ev == "done")["status"] == "error"
+
+
+def test_history_trimming_respects_budget_and_starts_with_user(make_client, mock_provider):
+    # Each message ~25 chars (~6 tokens). Budget=100 allows ~400 chars total.
+    client, _, _ = make_client(HISTORY_TOKEN_BUDGET=100)
+    token = _get_session_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    mock_provider.chunks_to_emit = ["Reply one " * 15]  # ~150 chars (~37 tokens)
+    r1 = client.post(
+        "/api/chat",
+        headers=headers,
+        json={"client_message_id": "h1", "message": "First question " * 15},  # ~225 chars (~56 tokens)
+    )
+    assert r1.status_code == 200
+    conv_id = next(d for ev, d in _parse_sse(r1.text) if ev == "meta")["conversation_id"]
+
+    mock_provider.chunks_to_emit = ["Reply two"]
+    r2 = client.post(
+        "/api/chat",
+        headers=headers,
+        json={
+            "conversation_id": conv_id,
+            "client_message_id": "h2",
+            "message": "Second question " * 15,  # ~240 chars (~60 tokens)
+        },
+    )
+    assert r2.status_code == 200
+    sent_msgs = mock_provider.calls[-1][1]
+    assert sent_msgs[0].role == "user"
+    assert len(sent_msgs) == 1  # Turn 1 trimmed out so Turn 1 assistant isn't orphaned
+
+
+def test_stats_cli_runs_against_db(make_client, monkeypatch, capsys):
+    client, _, cfg = make_client()
+    token = _get_session_token(client)
+    client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"client_message_id": "stat-1", "message": "hi"},
+    )
+
+    monkeypatch.setenv("DATABASE_URL", cfg.DATABASE_URL)
+    from app.tools.stats import main as stats_main
+
+    rc = stats_main()
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Requests:        1" in out
+    assert "Input tokens:    20" in out
+    assert "Output tokens:   10" in out
