@@ -31,6 +31,12 @@ class LLMError(Exception):
     """Base error for LLM provider failures."""
 
 
+class LLMAuthError(LLMError):
+    """Raised when provider rejects API credentials (401/403/suspended/invalid). Never retried."""
+
+    code = "auth_failed"
+
+
 class LLMRateLimitError(LLMError):
     """Raised when provider returns 429 / quota exhausted after retries."""
 

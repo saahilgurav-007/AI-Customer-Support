@@ -17,6 +17,7 @@ venv/
 *.db
 *.sqlite
 *.sqlite3
+data/
 logs/
 
 # Node / Next.js

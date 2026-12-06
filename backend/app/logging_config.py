@@ -9,12 +9,38 @@ from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from app.security import redact_secrets
+
 request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
 
 
 class RequestIdFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         record.request_id = request_id_var.get("-")
+        return True
+
+
+class SecretRedactingFilter(logging.Filter):
+    """Logging filter that scrubs configured secrets and API key patterns from messages and exceptions."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = redact_secrets(record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    redact_secrets(arg) if isinstance(arg, str) else arg
+                    for arg in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: redact_secrets(v) if isinstance(v, str) else v
+                    for k, v in record.args.items()
+                }
+        if record.exc_info and not record.exc_text:
+            record.exc_text = redact_secrets(logging.Formatter().formatException(record.exc_info))
+        elif record.exc_text:
+            record.exc_text = redact_secrets(record.exc_text)
         return True
 
 
@@ -25,10 +51,12 @@ class JsonFormatter(logging.Formatter):
             "level": record.levelname,
             "logger": record.name,
             "request_id": getattr(record, "request_id", "-"),
-            "msg": record.getMessage(),
+            "msg": redact_secrets(record.getMessage()),
         }
         if record.exc_info:
-            payload["exc"] = self.formatException(record.exc_info)
+            payload["exc"] = redact_secrets(self.formatException(record.exc_info))
+        elif record.exc_text:
+            payload["exc"] = redact_secrets(record.exc_text)
         return json.dumps(payload, ensure_ascii=False)
 
 
@@ -43,12 +71,14 @@ def setup_logging(log_dir: Path | None = None) -> None:
 
     root.setLevel(logging.INFO)
     req_filter = RequestIdFilter()
+    secret_filter = SecretRedactingFilter()
     formatter = JsonFormatter()
 
     console_handler = logging.StreamHandler()
     console_handler.setLevel(logging.INFO)
     console_handler.setFormatter(formatter)
     console_handler.addFilter(req_filter)
+    console_handler.addFilter(secret_filter)
 
     file_handler = RotatingFileHandler(
         log_dir / "app.log",
@@ -59,6 +89,7 @@ def setup_logging(log_dir: Path | None = None) -> None:
     file_handler.setLevel(logging.INFO)
     file_handler.setFormatter(formatter)
     file_handler.addFilter(req_filter)
+    file_handler.addFilter(secret_filter)
 
     root.addHandler(console_handler)
     root.addHandler(file_handler)

@@ -9,6 +9,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.models import UsageLog
+
+PRE_PROVIDER_REJECTION_STATUSES = ("rate_limited", "budget_exceeded", "daily_cap")
+
 
 def _pacific_tz():
     try:
@@ -52,11 +59,12 @@ class TokenBucketLimiter:
 
 
 class DailyRequestCap:
-    """In-memory global daily request counter resetting at midnight Pacific Time."""
+    """Global daily request counter resetting at midnight Pacific Time, seeded from usage_log."""
 
-    def __init__(self, cap: int) -> None:
+    def __init__(self, cap: int, session_factory: sessionmaker[Session] | None = None) -> None:
         self.cap = max(1, cap)
         self._tz = _pacific_tz()
+        self._session_factory = session_factory
         self._current_day: str = ""
         self._count: int = 0
 
@@ -64,11 +72,26 @@ class DailyRequestCap:
         dt = (now or datetime.now(timezone.utc)).astimezone(self._tz)
         return dt.strftime("%Y-%m-%d"), dt
 
+    def _load_count_from_db(self, pt_midnight_utc: datetime) -> int:
+        if self._session_factory is None:
+            return 0
+        with self._session_factory() as db:
+            count = db.execute(
+                select(func.count(UsageLog.id)).where(
+                    UsageLog.created_at >= pt_midnight_utc,
+                    UsageLog.status.notin_(PRE_PROVIDER_REJECTION_STATUSES),
+                )
+            ).scalar_one()
+            return int(count or 0)
+
     def allow(self, now: datetime | None = None) -> tuple[bool, int]:
         day_str, dt = self._today_pt(now)
         if day_str != self._current_day:
+            pt_midnight_utc = dt.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(
+                timezone.utc
+            )
+            self._count = self._load_count_from_db(pt_midnight_utc)
             self._current_day = day_str
-            self._count = 0
 
         if self._count < self.cap:
             self._count += 1
@@ -87,8 +110,9 @@ class TrafficController:
         rate_limit_per_min: int,
         global_daily_cap: int,
         max_concurrent_llm_calls: int,
+        session_factory: sessionmaker[Session] | None = None,
     ) -> None:
         self.session_limiter = TokenBucketLimiter(rate_limit_per_min)
         self.ip_limiter = TokenBucketLimiter(rate_limit_per_min)
-        self.daily_cap = DailyRequestCap(global_daily_cap)
+        self.daily_cap = DailyRequestCap(global_daily_cap, session_factory=session_factory)
         self.llm_semaphore = asyncio.Semaphore(max(1, max_concurrent_llm_calls))

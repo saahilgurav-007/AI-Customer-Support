@@ -2,24 +2,17 @@
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timezone
-from pathlib import Path
 
-from dotenv import load_dotenv
-from sqlalchemy import func, select
+from sqlalchemy import select
 
+from app.config import get_database_url
 from app.db import create_db_engine, create_session_factory
 from app.models import UsageLog
 
 
 def main() -> int:
-    backend_dir = Path(__file__).resolve().parent.parent.parent
-    env_path = backend_dir / ".env"
-    if env_path.exists():
-        load_dotenv(env_path)
-
-    database_url = os.environ.get("DATABASE_URL", "sqlite:///./dmax_support.db")
+    database_url = get_database_url()
     engine = create_db_engine(database_url)
     session_factory = create_session_factory(engine)
 

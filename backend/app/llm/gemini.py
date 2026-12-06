@@ -11,6 +11,7 @@ from google.genai import errors, types
 
 from app.llm.base import (
     ChatMessage,
+    LLMAuthError,
     LLMProvider,
     LLMRateLimitError,
     LLMSafetyBlockedError,
@@ -18,6 +19,7 @@ from app.llm.base import (
     StreamChunk,
     UsageInfo,
 )
+from app.security import register_secret, sanitize_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +33,33 @@ _BLOCKED_FINISH_REASONS = {
 }
 
 
-def _is_rate_limit_error(exc: Exception) -> bool:
+_AUTH_ERROR_PHRASES = (
+    "401",
+    "403",
+    "suspended",
+    "api_key_invalid",
+    "api key not valid",
+    "invalid api key",
+    "invalid_api_key",
+    "invalid credentials",
+    "permission_denied",
+    "unauthenticated",
+    "unauthorized",
+)
+
+
+def is_auth_error(exc: Exception) -> bool:
+    """Return True if exc indicates invalid, revoked, or suspended API credentials."""
+    code = getattr(exc, "code", None)
+    if code is None:
+        code = getattr(exc, "status_code", None)
+    if code in (401, 403):
+        return True
+    msg = str(exc).lower()
+    return any(phrase in msg for phrase in _AUTH_ERROR_PHRASES)
+
+
+def is_rate_limit_error(exc: Exception) -> bool:
     if isinstance(exc, errors.APIError):
         code = getattr(exc, "code", None)
         if code == 429:
@@ -53,6 +81,8 @@ class GeminiProvider(LLMProvider):
         base_backoff: float = 1.0,
         timeout_seconds: float = 30.0,
     ) -> None:
+        register_secret(api_key)
+        self._api_key = api_key
         self._client = genai.Client(api_key=api_key)
         self._model = model
         self._max_retries = max_retries
@@ -91,7 +121,11 @@ class GeminiProvider(LLMProvider):
                 )
                 break
             except Exception as exc:
-                if _is_rate_limit_error(exc):
+                if is_auth_error(exc):
+                    raise LLMAuthError(
+                        "The AI service rejected the API key. Check backend/.env."
+                    ) from None
+                if is_rate_limit_error(exc):
                     if attempt < self._max_retries:
                         delay = self._base_backoff * (2**attempt)
                         attempt += 1
@@ -103,12 +137,26 @@ class GeminiProvider(LLMProvider):
                         )
                         await asyncio.sleep(delay)
                         continue
-                    raise LLMRateLimitError("Gemini rate limit / quota exceeded") from exc
+                    raise LLMRateLimitError(
+                        sanitize_error_text("Gemini rate limit / quota exceeded", (self._api_key,))
+                    ) from None
                 if isinstance(exc, (asyncio.TimeoutError, TimeoutError, OSError, ConnectionError)):
-                    raise LLMTimeoutOrNetworkError("Gemini request timed out or network failed") from exc
+                    raise LLMTimeoutOrNetworkError(
+                        sanitize_error_text(
+                            f"Gemini request timed out or network failed: {exc}",
+                            (self._api_key,),
+                        )
+                    ) from None
                 if isinstance(exc, errors.APIError):
-                    raise LLMTimeoutOrNetworkError(f"Gemini API error: {getattr(exc, 'code', 'unknown')}") from exc
-                raise LLMTimeoutOrNetworkError("Unexpected Gemini client failure") from exc
+                    raise LLMTimeoutOrNetworkError(
+                        sanitize_error_text(
+                            f"Gemini API error: {getattr(exc, 'code', 'unknown')}",
+                            (self._api_key,),
+                        )
+                    ) from None
+                raise LLMTimeoutOrNetworkError(
+                    sanitize_error_text(f"Unexpected Gemini client failure: {exc}", (self._api_key,))
+                ) from None
 
         emitted_text = False
         last_usage: UsageInfo | None = None
@@ -136,11 +184,24 @@ class GeminiProvider(LLMProvider):
                     emitted_text = True
                     yield StreamChunk(delta=text)
         except Exception as exc:
-            if _is_rate_limit_error(exc):
-                raise LLMRateLimitError("Gemini rate limit during stream") from exc
+            if is_auth_error(exc):
+                raise LLMAuthError(
+                    "The AI service rejected the API key. Check backend/.env."
+                ) from None
+            if is_rate_limit_error(exc):
+                raise LLMRateLimitError(
+                    sanitize_error_text("Gemini rate limit during stream", (self._api_key,))
+                ) from None
             if isinstance(exc, (asyncio.TimeoutError, TimeoutError, OSError, ConnectionError)):
-                raise LLMTimeoutOrNetworkError("Gemini stream timed out or dropped") from exc
-            raise LLMTimeoutOrNetworkError("Gemini stream error") from exc
+                raise LLMTimeoutOrNetworkError(
+                    sanitize_error_text(
+                        f"Gemini stream timed out or dropped: {exc}",
+                        (self._api_key,),
+                    )
+                ) from None
+            raise LLMTimeoutOrNetworkError(
+                sanitize_error_text(f"Gemini stream error: {exc}", (self._api_key,))
+            ) from None
 
         if blocked_reason is not None:
             raise LLMSafetyBlockedError(reason=blocked_reason)

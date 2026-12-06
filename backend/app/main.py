@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import Settings, get_settings
-from app.db import create_db_engine, create_session_factory
+from app.db import create_db_engine, create_session_factory, ensure_database_migrated
 from app.llm.base import LLMProvider
 from app.llm.gemini import GeminiProvider
 from app.logging_config import request_id_var, setup_logging
 from app.prompts import load_system_prompt
 from app.routers import chat, health, session
-from app.security import generate_canary
+from app.security import generate_canary, register_secret, sanitize_error_text
 from app.traffic import TrafficController
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -24,8 +28,11 @@ def create_app(
 ) -> FastAPI:
     setup_logging()
     cfg = settings or get_settings()
+    register_secret(cfg.GEMINI_API_KEY)
+    register_secret(cfg.SESSION_SECRET)
 
     engine = create_db_engine(cfg.DATABASE_URL)
+    ensure_database_migrated(engine, cfg.DATABASE_URL)
     session_factory = create_session_factory(engine)
 
     canary = generate_canary()
@@ -44,9 +51,22 @@ def create_app(
         rate_limit_per_min=cfg.RATE_LIMIT_PER_MIN,
         global_daily_cap=cfg.GLOBAL_DAILY_REQUEST_CAP,
         max_concurrent_llm_calls=cfg.MAX_CONCURRENT_LLM_CALLS,
+        session_factory=session_factory,
     )
 
     app = FastAPI(title=cfg.APP_NAME, version="1.0.0")
+
+    @app.exception_handler(HTTPException)
+    async def http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
+        detail = exc.detail
+        if isinstance(detail, str):
+            detail = sanitize_error_text(detail)
+        return JSONResponse(status_code=exc.status_code, content={"detail": detail}, headers=exc.headers)
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+        logger.error("Unhandled application error: %s", sanitize_error_text(str(exc)))
+        return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
     app.state.settings = cfg
     app.state.engine = engine

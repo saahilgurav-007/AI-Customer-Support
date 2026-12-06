@@ -32,6 +32,69 @@ def test_config_requires_gemini_model(monkeypatch, tmp_path):
     assert "GEMINI_MODEL" in str(exc_info.value)
 
 
+def test_config_blank_env_values_fall_back_to_defaults(monkeypatch, tmp_path):
+    for key in (
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "SESSION_SECRET",
+        "DATABASE_URL",
+        "ALLOWED_ORIGINS",
+        "SESSION_TTL_MINUTES",
+        "RATE_LIMIT_PER_MIN",
+        "SESSION_TOKEN_BUDGET",
+        "GLOBAL_DAILY_REQUEST_CAP",
+        "MAX_CONCURRENT_LLM_CALLS",
+        "HISTORY_TOKEN_BUDGET",
+        "APP_NAME",
+        "COMPANY_NAME",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "GEMINI_API_KEY=AQ.FAKEKEY00000000000000000000",
+                "GEMINI_MODEL=test-model",
+                "SESSION_SECRET=test-session-secret-key-32bytes!",
+                "DATABASE_URL=",
+                "ALLOWED_ORIGINS=",
+                "SESSION_TTL_MINUTES=",
+                "RATE_LIMIT_PER_MIN=",
+                "SESSION_TOKEN_BUDGET=",
+                "GLOBAL_DAILY_REQUEST_CAP=",
+                "MAX_CONCURRENT_LLM_CALLS=",
+                "HISTORY_TOKEN_BUDGET=",
+                "APP_NAME=",
+                "COMPANY_NAME=",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    cfg = Settings(_env_file=str(env_file))
+    assert cfg.DATABASE_URL.startswith("sqlite:///")
+    assert cfg.DATABASE_URL.endswith("/data/dmax_support.db")
+    assert cfg.ALLOWED_ORIGINS == "http://localhost:3000"
+    assert cfg.SESSION_TTL_MINUTES == 60
+    assert cfg.RATE_LIMIT_PER_MIN == 15
+    assert cfg.SESSION_TOKEN_BUDGET == 20000
+    assert cfg.GLOBAL_DAILY_REQUEST_CAP == 500
+    assert cfg.MAX_CONCURRENT_LLM_CALLS == 3
+    assert cfg.HISTORY_TOKEN_BUDGET == 4000
+    assert cfg.APP_NAME == "DMax Assistant"
+    assert cfg.COMPANY_NAME == "DMax"
+
+    # Also verify SQLite parent dir creation helper
+    from app.db import create_db_engine
+
+    nested_db = tmp_path / "nested_data" / "test.db"
+    engine = create_db_engine(f"sqlite:///{nested_db.as_posix()}")
+    engine.dispose()
+    assert nested_db.parent.is_dir()
+
+
 def test_session_token_issue_verify_expiry_tamper():
     secret = "super-secret-key"
     now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)

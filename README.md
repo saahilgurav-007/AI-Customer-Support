@@ -30,25 +30,34 @@ Create `backend\.env` from `backend\.env.example`:
 Copy-Item .env.example .env
 ```
 
-Edit `backend\.env` and set at least:
-- `GEMINI_API_KEY` — your Google AI Studio Gemini API key
-- `SESSION_SECRET` — a long random string (e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`)
-- `DATABASE_URL=sqlite:///./dmax_support.db`
-- `ALLOWED_ORIGINS=http://localhost:3000`
-- `APP_NAME=DMax Assistant`
-- `COMPANY_NAME=DMax`
+> **Windows Tip (Show File Extensions):** In Windows File Explorer, open **View → Show → File name extensions** (or **View → File name extensions** on Windows 10) so you don't accidentally save the file as `.env.txt`. The backend will fail with a clear error if `.env.txt` exists beside `.env.example` and `.env` is missing.
 
-Discover available Gemini models and set `GEMINI_MODEL` (prefer a Flash-Lite model):
+Edit `backend\.env` and set at least:
+- `GEMINI_API_KEY` — your Google AI Studio Gemini API key (can start with `AQ.` or `AIza`). Get one in [Google AI Studio](https://aistudio.google.com/apikey), click **Copy key**, and paste it without quotes or spaces.
+- `SESSION_SECRET` — a random secret at least 32 characters long (e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`)
+- `GEMINI_MODEL` — discovered via `list_models.py` below (prefer a Flash-Lite model)
+
+Verify your API key with one minimal call (`OK` / category, length, and key type — never prints the key):
+
+```powershell
+python scripts/check_key.py
+```
+
+Discover available Gemini models and set `GEMINI_MODEL` in `backend\.env`:
 
 ```powershell
 python scripts/list_models.py
 ```
 
-Run database migrations:
+### Database Creation & Migrations
+
+The backend automatically creates `backend/data/` and runs Alembic migrations on first startup if the database schema is not initialized yet. You can also run migrations manually from `backend\`:
 
 ```powershell
 alembic upgrade head
 ```
+
+Both the FastAPI app and Alembic resolve `DATABASE_URL` to the exact same absolute path (`backend/data/dmax_support.db` by default) regardless of working directory.
 
 Start the backend server:
 
@@ -61,6 +70,26 @@ Check today's usage stats:
 ```powershell
 python -m app.tools.stats
 ```
+
+Scan tracked files and staged changes for accidental secrets before committing (from repo root):
+
+```powershell
+.\backend\.venv\Scripts\python.exe scripts/check_no_secrets.py
+```
+
+### Effective Defaults
+
+| Setting | Default | Notes |
+|---|---|---|
+| `RATE_LIMIT_PER_MIN` | `15` | Per-session and per-IP token bucket capacity/refill per minute |
+| `GLOBAL_DAILY_REQUEST_CAP` | `500` | Persisted in `usage_log` (resets midnight PT); **must be set below the Gemini free-tier daily limit shown in AI Studio** |
+| `SESSION_TOKEN_BUDGET` | `20000` | Max input + output tokens per anonymous session |
+| `SESSION_TTL_MINUTES` | `60` | Signed session token lifetime (`1`–`1440`) |
+| `MAX_CONCURRENT_LLM_CALLS` | `3` | Async semaphore limit for concurrent Gemini streams |
+| `HISTORY_TOKEN_BUDGET` | `4000` | Max conversation history tokens sent per request |
+| `ALLOWED_ORIGINS` | `http://localhost:3000` | CORS allowed origins (comma-separated or JSON array) |
+| `APP_NAME` | `DMax Assistant` | Assistant display name |
+| `COMPANY_NAME` | `DMax` | Store name used in system prompt and fallbacks |
 
 ### 2. Frontend Setup
 

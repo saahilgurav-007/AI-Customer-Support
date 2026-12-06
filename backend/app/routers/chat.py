@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from app.llm.base import (
     ChatMessage,
+    LLMAuthError,
     LLMRateLimitError,
     LLMSafetyBlockedError,
     LLMTimeoutOrNetworkError,
@@ -29,6 +30,7 @@ from app.security import (
     SessionTokenError,
     detect_injection,
     redact_pii,
+    sanitize_error_text,
     verify_session_token,
     wrap_user_message,
 )
@@ -62,6 +64,8 @@ class ChatRequest(BaseModel):
 
 
 def _sse_event(event: str, data: dict[str, object]) -> str:
+    if event == "error" and isinstance(data.get("message"), str):
+        data = {**data, "message": sanitize_error_text(str(data["message"]))}
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
@@ -370,6 +374,16 @@ async def chat(request: Request, body: ChatRequest):
             else:
                 final_status = "error"
             raise
+        except LLMAuthError:
+            final_status = "error"
+            logger.error("LLM authentication failed (auth_failed). Check backend/.env.")
+            yield _sse_event(
+                "error",
+                {
+                    "code": "auth_failed",
+                    "message": "The AI assistant is temporarily unavailable. Please try again later.",
+                },
+            )
         except LLMRateLimitError:
             final_status = "error"
             logger.warning("LLM rate limit after retries")

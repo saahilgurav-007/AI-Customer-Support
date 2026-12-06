@@ -72,7 +72,7 @@ class MockLLMProvider(LLMProvider):
 
 def make_test_settings(db_path: Path, **overrides) -> Settings:
     defaults = dict(
-        GEMINI_API_KEY="test-key-not-real",
+        GEMINI_API_KEY="AQ.FAKEKEY00000000000000000000",
         GEMINI_MODEL="gemini-2.5-flash-lite",
         DATABASE_URL=f"sqlite:///{db_path}",
         ALLOWED_ORIGINS="http://localhost:3000",

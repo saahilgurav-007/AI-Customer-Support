@@ -2,30 +2,30 @@
 
 from __future__ import annotations
 
-import os
 from logging.config import fileConfig
-from pathlib import Path
 
 from alembic import context
-from dotenv import load_dotenv
 from sqlalchemy import engine_from_config, pool
 
-from app.db import Base
+from app.config import get_database_url, resolve_database_url
+from app.db import Base, ensure_sqlite_parent_dir
 import app.models  # noqa: F401  -- ensure models are registered on Base.metadata
 
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-backend_dir = Path(__file__).resolve().parent.parent
-env_path = backend_dir / ".env"
-if env_path.exists():
-    load_dotenv(env_path)
+# If caller (e.g. pytest) didn't override sqlalchemy.url from alembic.ini default,
+# resolve it via app.config so app and Alembic always share the exact same DB path.
+configured_url = config.get_main_option("sqlalchemy.url")
+if not configured_url or configured_url == "sqlite:///data/dmax_support.db":
+    active_url = get_database_url()
+else:
+    active_url = resolve_database_url(configured_url)
 
-db_url = os.environ.get("DATABASE_URL")
-if db_url:
-    config.set_main_option("sqlalchemy.url", db_url)
+config.set_main_option("sqlalchemy.url", active_url)
+ensure_sqlite_parent_dir(active_url)
 
 target_metadata = Base.metadata
 

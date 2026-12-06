@@ -8,6 +8,7 @@ import hmac
 import json
 import re
 import secrets
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -85,7 +86,45 @@ def verify_session_token(
     return SessionClaims(session_id=sid, exp=exp)
 
 
-# --- PII Redaction ---
+# --- Secret & PII Redaction ---
+
+_GEMINI_AIZA_RE = re.compile(r"AIza[0-9A-Za-z_-]{20,}")
+_GEMINI_AQ_RE = re.compile(r"AQ\.[0-9A-Za-z_.-]{20,}")
+_REGISTERED_SECRETS: set[str] = set()
+
+
+def register_secret(secret: str | None) -> None:
+    """Register a configured secret value for exact-match redaction across logs and errors."""
+    if secret and len(secret) >= 8:
+        _REGISTERED_SECRETS.add(secret)
+
+
+def clear_registered_secrets() -> None:
+    """Clear registered secrets (intended for unit tests)."""
+    _REGISTERED_SECRETS.clear()
+
+
+def redact_secrets(text: str, extra_secrets: Iterable[str] = ()) -> str:
+    """Replace exact configured secrets and Gemini key patterns (AIza / AQ.) in text."""
+    if not text:
+        return text
+    result = text
+    candidates = {s for s in _REGISTERED_SECRETS if s}
+    for s in extra_secrets:
+        if s and len(s) >= 8:
+            candidates.add(s)
+    for secret in sorted(candidates, key=len, reverse=True):
+        if secret in result:
+            result = result.replace(secret, "[REDACTED_SECRET]")
+    result = _GEMINI_AIZA_RE.sub("[REDACTED_API_KEY]", result)
+    result = _GEMINI_AQ_RE.sub("[REDACTED_API_KEY]", result)
+    return result
+
+
+def sanitize_error_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
+    """Sanitize error/exception text before logging, storing, or returning in responses."""
+    return redact_secrets(text, extra_secrets=extra_secrets)
+
 
 _EMAIL_RE = re.compile(
     r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
@@ -108,8 +147,9 @@ _PHONE_RE = re.compile(
 
 
 def redact_pii(text: str) -> str:
-    """Redact emails, card-like digit runs, and phone numbers before storage/logging."""
-    result = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
+    """Redact secrets, emails, card-like digit runs, and phone numbers before storage/logging."""
+    result = redact_secrets(text)
+    result = _EMAIL_RE.sub("[REDACTED_EMAIL]", result)
     result = _CARD_RE.sub("[REDACTED_CARD]", result)
     result = _PHONE_RE.sub("[REDACTED_PHONE]", result)
     return result

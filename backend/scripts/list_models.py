@@ -1,27 +1,25 @@
-"""List Gemini models supporting generateContent and embedContent using GEMINI_API_KEY from .env."""
+"""List Gemini models supporting generateContent and embedContent using GEMINI_API_KEY from config."""
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
-from google import genai
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from google import genai  # noqa: E402
+
+from app.config import load_gemini_api_key  # noqa: E402
 
 
 def main() -> int:
-    backend_dir = Path(__file__).resolve().parent.parent
-    env_path = backend_dir / ".env"
-    if env_path.exists():
-        load_dotenv(env_path)
-    else:
-        load_dotenv()
-
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
+    try:
+        api_key = load_gemini_api_key()
+    except Exception as exc:
         print(
-            "ERROR: GEMINI_API_KEY is not set in backend/.env or environment.\n"
+            f"ERROR: {exc}\n"
             "Create backend/.env from backend/.env.example, set GEMINI_API_KEY, and re-run.\n"
             "Then choose GEMINI_MODEL (prefer a Flash-Lite model).",
             file=sys.stderr,
