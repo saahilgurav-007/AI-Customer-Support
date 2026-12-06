@@ -1,8 +1,8 @@
 # Environment / secrets
 .env
-.env.local
-.env.*.local
-backend/.env.txt
+.env.*
+!.env.example
+*.env.txt
 
 # Python
 __pycache__/
