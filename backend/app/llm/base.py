@@ -64,3 +64,31 @@ class LLMProvider(ABC):
     ) -> AsyncIterator[StreamChunk]:
         """Stream response chunks and final usage info."""
         raise NotImplementedError
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddingBatchResult:
+    vectors: list[list[float]]
+    vector_size: int
+    normalized: bool
+    api_calls: int
+
+
+class EmbeddingProvider(ABC):
+    """Abstract base class for text embedding providers."""
+
+    @property
+    @abstractmethod
+    def model_name(self) -> str:
+        """Configured embedding model identifier."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def embed_documents(self, texts: list[str]) -> EmbeddingBatchResult:
+        """Embed a list of document chunks using document task type."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def embed_query(self, text: str) -> list[float]:
+        """Embed a single search query using query task type."""
+        raise NotImplementedError

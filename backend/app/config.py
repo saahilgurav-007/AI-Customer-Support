@@ -114,6 +114,16 @@ class Settings(BaseSettings):
     APP_NAME: str = Field(default="DMax Assistant")
     COMPANY_NAME: str = Field(default="DMax")
 
+    # RAG / Embeddings (Phase 2A)
+    GEMINI_EMBED_MODEL: str = Field(default="gemini-embedding-001")
+    GEMINI_EMBED_DIM: int | None = Field(default=768, ge=1)
+    EMBED_BATCH_SIZE: int = Field(default=20, ge=1)
+    EMBED_BATCH_DELAY_SECONDS: float = Field(default=0.5, ge=0.0)
+    QDRANT_PATH: str = Field(default=str(DEFAULT_DATA_DIR / "qdrant"))
+    QDRANT_COLLECTION: str = Field(default="dmax_corpus")
+    RAG_TOP_K: int = Field(default=4, ge=1)
+    RAG_MIN_SCORE: float | None = Field(default=None)
+
     @field_validator("GEMINI_MODEL")
     @classmethod
     def validate_gemini_model(cls, v: str) -> str:
@@ -156,6 +166,19 @@ class Settings(BaseSettings):
     @classmethod
     def validate_database_url(cls, v: str) -> str:
         return resolve_database_url(v)
+
+    @field_validator("QDRANT_PATH")
+    @classmethod
+    def validate_qdrant_path(cls, v: str) -> str:
+        cleaned = _clean_env_str(v)
+        if not cleaned:
+            return str((DEFAULT_DATA_DIR / "qdrant").resolve())
+        p = Path(cleaned)
+        if not p.is_absolute():
+            p = (BACKEND_DIR / p).resolve()
+        else:
+            p = p.resolve()
+        return str(p)
 
     @property
     def allowed_origins_list(self) -> list[str]:

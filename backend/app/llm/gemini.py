@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import time
 from collections.abc import AsyncIterator
 
 from google import genai
@@ -11,6 +13,8 @@ from google.genai import errors, types
 
 from app.llm.base import (
     ChatMessage,
+    EmbeddingBatchResult,
+    EmbeddingProvider,
     LLMAuthError,
     LLMProvider,
     LLMRateLimitError,
@@ -210,3 +214,124 @@ class GeminiProvider(LLMProvider):
             raise LLMSafetyBlockedError(reason="empty_response")
 
         yield StreamChunk(delta="", usage=last_usage, done=True)
+
+
+def _l2_normalize(vec: list[float]) -> list[float]:
+    """L2-normalize a vector; required when output_dimensionality truncates embeddings."""
+    norm = math.sqrt(sum(x * x for x in vec))
+    if norm <= 0.0:
+        return list(vec)
+    return [x / norm for x in vec]
+
+
+class GeminiEmbeddingProvider(EmbeddingProvider):
+    """Google Gemini embedding provider using google-genai SDK."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-embedding-001",
+        output_dimensionality: int | None = 768,
+        batch_size: int = 20,
+        batch_delay_seconds: float = 0.5,
+        max_retries: int = 5,
+        base_backoff: float = 2.0,
+    ) -> None:
+        register_secret(api_key)
+        self._api_key = api_key
+        self._client = genai.Client(api_key=api_key)
+        self._model = model
+        self._output_dim = output_dimensionality
+        self._batch_size = max(1, batch_size)
+        self._batch_delay = max(0.0, batch_delay_seconds)
+        self._max_retries = max_retries
+        self._base_backoff = base_backoff
+
+    @property
+    def model_name(self) -> str:
+        return self._model
+
+    def _embed_batch(self, contents: list[str], task_type: str) -> list[list[float]]:
+        cfg_kwargs: dict[str, object] = {"task_type": task_type}
+        if self._output_dim is not None:
+            cfg_kwargs["output_dimensionality"] = self._output_dim
+        config = types.EmbedContentConfig(**cfg_kwargs)
+
+        attempt = 0
+        while True:
+            try:
+                response = self._client.models.embed_content(
+                    model=self._model,
+                    contents=contents,
+                    config=config,
+                )
+                break
+            except Exception as exc:
+                if is_auth_error(exc):
+                    raise LLMAuthError(
+                        "The AI service rejected the API key. Check backend/.env."
+                    ) from None
+                if is_rate_limit_error(exc):
+                    if attempt < self._max_retries:
+                        delay = self._base_backoff * (2**attempt)
+                        attempt += 1
+                        logger.warning(
+                            "Gemini embed 429/quota on attempt %d/%d, retrying in %.1fs",
+                            attempt,
+                            self._max_retries,
+                            delay,
+                        )
+                        time.sleep(delay)
+                        continue
+                    raise LLMRateLimitError(
+                        sanitize_error_text("Gemini embedding rate limit / quota exceeded", (self._api_key,))
+                    ) from None
+                raise LLMTimeoutOrNetworkError(
+                    sanitize_error_text(f"Gemini embedding request failed: {exc}", (self._api_key,))
+                ) from None
+
+        raw_embeddings = getattr(response, "embeddings", None) or []
+        if len(raw_embeddings) != len(contents):
+            raise LLMTimeoutOrNetworkError(
+                f"Expected {len(contents)} embeddings from Gemini, got {len(raw_embeddings)}"
+            )
+        vectors: list[list[float]] = []
+        for emb in raw_embeddings:
+            vals = list(getattr(emb, "values", None) or [])
+            if not vals:
+                raise LLMTimeoutOrNetworkError("Gemini returned an empty embedding vector")
+            if self._output_dim is not None:
+                vals = _l2_normalize(vals)
+            vectors.append(vals)
+        return vectors
+
+    def embed_documents(self, texts: list[str]) -> EmbeddingBatchResult:
+        if not texts:
+            return EmbeddingBatchResult(
+                vectors=[],
+                vector_size=0,
+                normalized=self._output_dim is not None,
+                api_calls=0,
+            )
+
+        all_vectors: list[list[float]] = []
+        api_calls = 0
+        for start in range(0, len(texts), self._batch_size):
+            if api_calls > 0 and self._batch_delay > 0:
+                time.sleep(self._batch_delay)
+            batch = texts[start : start + self._batch_size]
+            batch_vecs = self._embed_batch(batch, task_type="RETRIEVAL_DOCUMENT")
+            all_vectors.extend(batch_vecs)
+            api_calls += 1
+
+        vector_size = len(all_vectors[0])
+        return EmbeddingBatchResult(
+            vectors=all_vectors,
+            vector_size=vector_size,
+            normalized=self._output_dim is not None,
+            api_calls=api_calls,
+        )
+
+    def embed_query(self, text: str) -> list[float]:
+        vecs = self._embed_batch([text], task_type="RETRIEVAL_QUERY")
+        return vecs[0]
