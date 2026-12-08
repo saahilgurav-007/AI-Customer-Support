@@ -8,6 +8,11 @@ interface MessageBubbleProps {
 
 export function MessageBubble({ message }: MessageBubbleProps) {
   const isUser = message.role === "user";
+  const citedSet = new Set(message.cited ?? []);
+  const citedSources =
+    !isUser && message.status !== "error" && citedSet.size > 0
+      ? (message.sources ?? []).filter((s) => citedSet.has(s.n))
+      : [];
 
   return (
     <div
@@ -36,6 +41,21 @@ export function MessageBubble({ message }: MessageBubbleProps) {
         }
       >
         {message.content}
+        {citedSources.length > 0 && (
+          <div
+            className="mt-2.5 pt-2 border-t text-xs whitespace-normal"
+            style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
+          >
+            <p className="font-medium mb-1">Sources</p>
+            <ul aria-label="Cited sources" className="list-disc pl-4 space-y-0.5">
+              {citedSources.map((src) => (
+                <li key={src.n} className="break-words">
+                  [S{src.n}] {src.title} — {src.section}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {message.status === "partial" && (
           <span
             className="block mt-1 text-xs opacity-80"

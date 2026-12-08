@@ -25,6 +25,7 @@ from app.llm.base import (
 )
 from app.logging_config import request_id_var
 from app.models import Conversation, Message, SessionRecord, UsageLog
+from app.rag.pipeline import RagPipeline, validate_citations
 from app.security import (
     OutputGuard,
     SessionTokenError,
@@ -323,19 +324,36 @@ async def chat(request: Request, body: ChatRequest):
         db.add(user_msg)
         db.commit()
 
-    # 7. Stream response under concurrency semaphore
-    output_guard = OutputGuard(canary=canary, system_prompt=system_prompt)
+    # 7. Retrieve context (with graceful fallback to no_context) and stream response
+    rag_pipeline: RagPipeline | None = getattr(request.app.state, "rag_pipeline", None)
+    if rag_pipeline is not None:
+        rag_result = await asyncio.to_thread(rag_pipeline.prepare_context, clean_message)
+        if rag_result.embed_calls > 0:
+            traffic.daily_cap.record_extra_calls(rag_result.embed_calls)
+        active_system_prompt = rag_result.system_prompt
+        guard_prompt = rag_result.guard_system_prompt
+        rag_sources = rag_result.sources
+    else:
+        rag_result = None
+        active_system_prompt = system_prompt
+        guard_prompt = system_prompt
+        rag_sources = []
+
+    output_guard = OutputGuard(canary=canary, system_prompt=guard_prompt)
     assistant_msg_id = str(uuid.uuid4())
     assistant_client_id = f"{body.client_message_id}:assistant"
 
     async def event_stream() -> AsyncIterator[str]:
         nonlocal flagged
         start_time = time.monotonic()
+        gen_start: float | None = None
+        gen_ms: int | None = None
         accumulated: list[str] = []
         usage_info: UsageInfo | None = None
         final_status = "complete"
         saved = False
         client_disconnected = False
+        guard_triggered = False
         shutdown_event: asyncio.Event | None = getattr(request.app.state, "shutdown_event", None)
 
         yield _sse_event(
@@ -343,9 +361,26 @@ async def chat(request: Request, body: ChatRequest):
             {"conversation_id": conversation_id, "request_id": req_id, "cached": False},
         )
 
+        if rag_result is not None and rag_result.mode == "context" and rag_sources:
+            yield _sse_event(
+                "sources",
+                {
+                    "sources": [
+                        {
+                            "n": s.n,
+                            "doc_id": s.doc_id,
+                            "title": s.title,
+                            "section": s.section,
+                        }
+                        for s in rag_sources
+                    ]
+                },
+            )
+
         try:
             async with traffic.llm_semaphore:
-                async for chunk in provider.stream_chat(system_prompt, selected_history):
+                gen_start = time.monotonic()
+                async for chunk in provider.stream_chat(active_system_prompt, selected_history):
                     if await request.is_disconnected() or (
                         shutdown_event is not None and shutdown_event.is_set()
                     ):
@@ -358,6 +393,7 @@ async def chat(request: Request, body: ChatRequest):
                         if incident is not None:
                             logger.error("Output guard triggered: %s", incident)
                             flagged = True
+                            guard_triggered = True
                             final_status = "error"
                             accumulated = [
                                 f"I cannot share that information. How else can I help you with {settings.COMPANY_NAME} or general tech questions?"
@@ -442,7 +478,10 @@ async def chat(request: Request, body: ChatRequest):
         finally:
             if not saved:
                 saved = True
-                latency_ms = int((time.monotonic() - start_time) * 1000)
+                now_mono = time.monotonic()
+                latency_ms = int((now_mono - start_time) * 1000)
+                if gen_start is not None:
+                    gen_ms = int((now_mono - gen_start) * 1000)
                 stored_text = redact_pii("".join(accumulated)) if accumulated else ""
                 if not stored_text and final_status == "complete":
                     final_status = "error"
@@ -476,6 +515,21 @@ async def chat(request: Request, body: ChatRequest):
                             latency_ms=latency_ms,
                             status=final_status,
                             flagged=flagged,
+                            mode=rag_result.mode if rag_result else None,
+                            retrieval_top_score=rag_result.top_score if rag_result else None,
+                            retrieval_chunks=rag_result.retrieval_chunks if rag_result else None,
+                            embed_ms=(
+                                int(rag_result.embed_ms)
+                                if rag_result and rag_result.fallback_reason is None
+                                else None
+                            ),
+                            search_ms=(
+                                int(rag_result.search_ms)
+                                if rag_result and rag_result.fallback_reason is None
+                                else None
+                            ),
+                            gen_ms=gen_ms,
+                            embed_calls=rag_result.embed_calls if rag_result else 0,
                         )
                     )
                     db.commit()
@@ -483,11 +537,18 @@ async def chat(request: Request, body: ChatRequest):
         if client_disconnected:
             return
 
+        cited_nums = (
+            validate_citations("".join(accumulated), rag_sources)
+            if rag_result is not None and rag_result.mode == "context" and not guard_triggered
+            else []
+        )
+
         yield _sse_event(
             "done",
             {
                 "status": final_status,
                 "message_id": assistant_msg_id if accumulated else None,
+                "cited": cited_nums,
                 "usage": {
                     "input_tokens": usage_info.input_tokens if usage_info else None,
                     "output_tokens": usage_info.output_tokens if usage_info else None,

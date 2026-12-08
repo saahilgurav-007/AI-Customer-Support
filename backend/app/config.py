@@ -122,7 +122,8 @@ class Settings(BaseSettings):
     QDRANT_PATH: str = Field(default=str(DEFAULT_DATA_DIR / "qdrant"))
     QDRANT_COLLECTION: str = Field(default="dmax_corpus")
     RAG_TOP_K: int = Field(default=4, ge=1)
-    RAG_MIN_SCORE: float | None = Field(default=None)
+    # Derived from Tune split only: min(tune_answerable=0.7168) - 0.015 = 0.7018 -> 0.70
+    RAG_FLOOR_SCORE: float = Field(default=0.70, ge=0.0, le=1.0)
 
     @field_validator("GEMINI_MODEL")
     @classmethod

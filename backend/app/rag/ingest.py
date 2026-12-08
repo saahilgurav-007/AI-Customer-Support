@@ -39,6 +39,7 @@ class IngestSummary:
     documents_indexed: int
     documents_skipped: int
     documents_flagged: int
+    documents_archived: int
     documents_removed: int
     chunks_indexed: int
     embedding_calls: int
@@ -183,13 +184,31 @@ def ingest_corpus(
         existing_records = {}
         meta = None
 
+    # Determine latest version per doc_id so older versions are archived
+    max_version_by_id: dict[str, int] = {}
+    for doc in parsed_docs:
+        prev_v = max_version_by_id.get(doc.meta.doc_id)
+        if prev_v is None or doc.meta.version > prev_v:
+            max_version_by_id[doc.meta.doc_id] = doc.meta.version
+
     seen_doc_ids: set[str] = set()
     to_index: list[tuple[ParsedDocument, list[TextChunk]]] = []
     flagged_docs: list[ParsedDocument] = []
+    archived_docs: list[ParsedDocument] = []
     skipped_count = 0
 
     for doc in parsed_docs:
         seen_doc_ids.add(doc.meta.doc_id)
+        if doc.meta.superseded or doc.meta.version < max_version_by_id[doc.meta.doc_id]:
+            logger.info(
+                "Archiving superseded doc_id=%s version=%d",
+                doc.meta.doc_id,
+                doc.meta.version,
+            )
+            if doc.meta.version == max_version_by_id[doc.meta.doc_id]:
+                archived_docs.append(doc)
+            continue
+
         safety_hits = scan_document_safety(doc.body)
         if safety_hits:
             logger.warning(
@@ -224,11 +243,12 @@ def ingest_corpus(
         elapsed = time.perf_counter() - started
         planned_chunks = sum(len(ch) for _, ch in to_index)
         logger.info(
-            "Dry run complete: scanned=%d to_index=%d skipped=%d flagged=%d removed=%d planned_chunks=%d elapsed=%.2fs",
+            "Dry run complete: scanned=%d to_index=%d skipped=%d flagged=%d archived=%d removed=%d planned_chunks=%d elapsed=%.2fs",
             len(parsed_docs),
             len(to_index),
             skipped_count,
             len(flagged_docs),
+            len(archived_docs),
             len(removed_doc_ids),
             planned_chunks,
             elapsed,
@@ -238,6 +258,7 @@ def ingest_corpus(
             documents_indexed=len(to_index),
             documents_skipped=skipped_count,
             documents_flagged=len(flagged_docs),
+            documents_archived=len(archived_docs),
             documents_removed=len(removed_doc_ids),
             chunks_indexed=planned_chunks,
             embedding_calls=0,
@@ -278,8 +299,10 @@ def ingest_corpus(
     elif reindex and vector_size is not None:
         vector_store.ensure_collection(vector_size=vector_size, recreate=True)
 
-    # Remove vectors for flagged (excluded) and deleted documents
+    # Remove vectors for flagged (excluded), archived (superseded), and deleted documents
     for doc in flagged_docs:
+        vector_store.delete_by_doc_id(doc.meta.doc_id)
+    for doc in archived_docs:
         vector_store.delete_by_doc_id(doc.meta.doc_id)
     for doc_id in removed_doc_ids:
         vector_store.delete_by_doc_id(doc_id)
@@ -299,6 +322,8 @@ def ingest_corpus(
             _upsert_document_record(db, doc, chunk_count=len(chunks), status="indexed")
         for doc in flagged_docs:
             _upsert_document_record(db, doc, chunk_count=0, status="flagged")
+        for doc in archived_docs:
+            _upsert_document_record(db, doc, chunk_count=0, status="archived")
         for doc_id in removed_doc_ids:
             rec = db.execute(
                 select(DocumentRecord).where(DocumentRecord.doc_id == doc_id)
@@ -312,11 +337,12 @@ def ingest_corpus(
     elapsed = time.perf_counter() - started
     logger.info(
         "Ingestion complete: docs_scanned=%d docs_indexed=%d docs_skipped=%d "
-        "docs_flagged=%d docs_removed=%d chunks_indexed=%d embed_calls=%d elapsed=%.2fs",
+        "docs_flagged=%d docs_archived=%d docs_removed=%d chunks_indexed=%d embed_calls=%d elapsed=%.2fs",
         len(parsed_docs),
         len(to_index),
         skipped_count,
         len(flagged_docs),
+        len(archived_docs),
         len(removed_doc_ids),
         len(all_texts),
         embedding_calls,
@@ -327,6 +353,7 @@ def ingest_corpus(
         documents_indexed=len(to_index),
         documents_skipped=skipped_count,
         documents_flagged=len(flagged_docs),
+        documents_archived=len(archived_docs),
         documents_removed=len(removed_doc_ids),
         chunks_indexed=len(all_texts),
         embedding_calls=embedding_calls,
@@ -391,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Docs indexed:      {summary.documents_indexed}")
     print(f"Docs skipped:      {summary.documents_skipped}")
     print(f"Docs flagged:      {summary.documents_flagged}")
+    print(f"Docs archived:     {summary.documents_archived}")
     print(f"Docs removed:      {summary.documents_removed}")
     print(f"Chunks indexed:    {summary.chunks_indexed}")
     print(f"Embedding calls:   {summary.embedding_calls}")

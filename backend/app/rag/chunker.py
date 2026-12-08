@@ -17,6 +17,7 @@ class DocumentMeta:
     doc_id: str
     version: int
     updated: str
+    superseded: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,12 +72,16 @@ def parse_front_matter(raw_text: str, path: str = "") -> ParsedDocument:
     except ValueError as exc:
         raise ValueError(f"Invalid integer version '{fields['version']}' in '{path or '<string>'}'") from exc
 
+    superseded = fields.get("superseded", "").lower() in ("true", "yes", "1") or (
+        fields.get("status", "").lower() == "superseded"
+    )
     content_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
     meta = DocumentMeta(
         title=fields["title"],
         doc_id=fields["doc_id"],
         version=version,
         updated=fields["updated"],
+        superseded=superseded,
     )
     return ParsedDocument(meta=meta, body=body, path=path, content_hash=content_hash)
 

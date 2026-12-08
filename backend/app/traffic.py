@@ -76,13 +76,21 @@ class DailyRequestCap:
         if self._session_factory is None:
             return 0
         with self._session_factory() as db:
-            count = db.execute(
-                select(func.count(UsageLog.id)).where(
+            row = db.execute(
+                select(
+                    func.count(UsageLog.id),
+                    func.coalesce(func.sum(UsageLog.embed_calls), 0),
+                ).where(
                     UsageLog.created_at >= pt_midnight_utc,
                     UsageLog.status.notin_(PRE_PROVIDER_REJECTION_STATUSES),
                 )
-            ).scalar_one()
-            return int(count or 0)
+            ).one()
+            return int(row[0] or 0) + int(row[1] or 0)
+
+    def record_extra_calls(self, count: int) -> None:
+        """Account additional provider calls (such as query embeddings) against today's cap."""
+        if count > 0:
+            self._count += count
 
     def allow(self, now: datetime | None = None) -> tuple[bool, int]:
         day_str, dt = self._today_pt(now)

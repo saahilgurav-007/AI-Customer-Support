@@ -271,20 +271,25 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                     raise LLMAuthError(
                         "The AI service rejected the API key. Check backend/.env."
                     ) from None
-                if is_rate_limit_error(exc):
+                if is_rate_limit_error(exc) or isinstance(exc, (OSError, ConnectionError, TimeoutError)):
                     if attempt < self._max_retries:
                         delay = self._base_backoff * (2**attempt)
                         attempt += 1
                         logger.warning(
-                            "Gemini embed 429/quota on attempt %d/%d, retrying in %.1fs",
+                            "Gemini embed transient error (%s) on attempt %d/%d, retrying in %.1fs",
+                            type(exc).__name__,
                             attempt,
                             self._max_retries,
                             delay,
                         )
                         time.sleep(delay)
                         continue
-                    raise LLMRateLimitError(
-                        sanitize_error_text("Gemini embedding rate limit / quota exceeded", (self._api_key,))
+                    if is_rate_limit_error(exc):
+                        raise LLMRateLimitError(
+                            sanitize_error_text("Gemini embedding rate limit / quota exceeded", (self._api_key,))
+                        ) from None
+                    raise LLMTimeoutOrNetworkError(
+                        sanitize_error_text(f"Gemini embedding request failed: {exc}", (self._api_key,))
                     ) from None
                 raise LLMTimeoutOrNetworkError(
                     sanitize_error_text(f"Gemini embedding request failed: {exc}", (self._api_key,))

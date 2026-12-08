@@ -107,6 +107,13 @@ export function ChatApp() {
                 setConversationId(meta.conversation_id);
               }
             },
+            onSources: (payload) => {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId ? { ...m, sources: payload.sources } : m
+                )
+              );
+            },
             onDelta: (delta) => {
               if (blockedByGuard) return;
               setMessages((prev) =>
@@ -119,7 +126,7 @@ export function ChatApp() {
               if (blockedByGuard) {
                 setMessages((prev) =>
                   prev.map((m) =>
-                    m.id === assistantMsgId ? { ...m, status: "complete" } : m
+                    m.id === assistantMsgId ? { ...m, status: "complete", cited: [] } : m
                   )
                 );
                 return;
@@ -127,7 +134,11 @@ export function ChatApp() {
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId
-                    ? { ...m, status: done.status || "complete" }
+                    ? {
+                        ...m,
+                        status: done.status || "complete",
+                        cited: Array.isArray(done.cited) ? done.cited : [],
+                      }
                     : m
                 )
               );

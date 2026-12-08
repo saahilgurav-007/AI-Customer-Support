@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -76,6 +76,13 @@ class UsageLog(Base):
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     flagged: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    retrieval_top_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    retrieval_chunks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    embed_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    search_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    gen_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    embed_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
 

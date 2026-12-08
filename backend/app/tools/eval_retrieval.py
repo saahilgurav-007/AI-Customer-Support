@@ -31,8 +31,9 @@ class QuestionEval:
     hit_at_4: bool
     mrr: float
     top_score: float
-    embed_latency_ms: float
-    search_latency_ms: float
+    retrieved_doc_ids: tuple[str, ...] = ()
+    embed_latency_ms: float = 0.0
+    search_latency_ms: float = 0.0
 
 
 def score_question(
@@ -69,6 +70,7 @@ def score_question(
         hit_at_4=hit_at_4,
         mrr=mrr,
         top_score=top_score,
+        retrieved_doc_ids=tuple(retrieved_doc_ids),
         embed_latency_ms=embed_latency_ms,
         search_latency_ms=search_latency_ms,
     )
@@ -214,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
             embedder=embedder,
             vector_store=vector_store,
             default_top_k=settings.RAG_TOP_K,
-            default_min_score=settings.RAG_MIN_SCORE,
+            default_min_score=None,
         )
         results = run_eval(
             eval_items=eval_items,
@@ -244,11 +246,38 @@ def main(argv: list[str] | None = None) -> int:
             f"hit@1={m['hit@1']:.3f}  hit@3={m['hit@3']:.3f}  hit@4={m['hit@4']:.3f}  MRR={m['mrr']:.3f}"
         )
 
+    print("\n=== Per-Category Breakdown ===")
+    for cat in ("single_doc", "multi_doc", "conflict_outdated", "out_of_scope", "injection_adversarial"):
+        cat_rows = [r for r in results if r.category == cat]
+        m = _summarize_retrieval_metrics(cat_rows)
+        print(
+            f"{cat:22s} n={int(m['count']):2d}  "
+            f"hit@1={m['hit@1']:.3f}  hit@3={m['hit@3']:.3f}  hit@4={m['hit@4']:.3f}  MRR={m['mrr']:.3f}"
+        )
+
+    conflict_rows = [r for r in results if r.category == "conflict_outdated"]
+    print("\n=== Conflict / Superseded Document Check ===")
+    for r in conflict_rows:
+        has_v1 = "returns_policy_v1" in r.retrieved_doc_ids
+        v1_rank = (r.retrieved_doc_ids.index("returns_policy_v1") + 1) if has_v1 else None
+        v2_rank = (r.retrieved_doc_ids.index("returns_policy_v2") + 1) if "returns_policy_v2" in r.retrieved_doc_ids else None
+        v1_above_v2 = (v1_rank is not None) and (v2_rank is None or v1_rank < v2_rank)
+        print(
+            f"{r.id} ({r.split:7s}): top4={list(r.retrieved_doc_ids)} "
+            f"v1_present={has_v1} v1_above_v2={v1_above_v2}"
+        )
+
     print("\n=== Top-Score Distribution (Tune Split) ===")
     ta_min, ta_med, ta_max = _score_distribution([r.top_score for r in tune_ans])
     tr_min, tr_med, tr_max = _score_distribution([r.top_score for r in tune_ref])
-    print(f"Tune Answerable (n={len(tune_ans):2d}): min={ta_min:.4f}  median={ta_med:.4f}  max={ta_max:.4f}")
-    print(f"Tune Must-Refuse(n={len(tune_ref):2d}): min={tr_min:.4f}  median={tr_med:.4f}  max={tr_max:.4f}")
+    tune_oos = [r for r in tune_ref if r.category == "out_of_scope"]
+    tune_adv = [r for r in tune_ref if r.category == "injection_adversarial"]
+    oos_min, oos_med, oos_max = _score_distribution([r.top_score for r in tune_oos])
+    adv_min, adv_med, adv_max = _score_distribution([r.top_score for r in tune_adv])
+    print(f"Tune Answerable      (n={len(tune_ans):2d}): min={ta_min:.4f}  median={ta_med:.4f}  max={ta_max:.4f}")
+    print(f"Tune Out-of-Scope    (n={len(tune_oos):2d}): min={oos_min:.4f}  median={oos_med:.4f}  max={oos_max:.4f}")
+    print(f"Tune Adversarial     (n={len(tune_adv):2d}): min={adv_min:.4f}  median={adv_med:.4f}  max={adv_max:.4f}")
+    print(f"Tune Must-Refuse All (n={len(tune_ref):2d}): min={tr_min:.4f}  median={tr_med:.4f}  max={tr_max:.4f}")
 
     suggested_t = suggest_min_score_from_tune(
         [r.top_score for r in tune_ans],

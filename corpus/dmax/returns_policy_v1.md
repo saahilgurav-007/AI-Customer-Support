@@ -3,6 +3,7 @@ title: DMax Returns and Refunds Policy (Superseded)
 doc_id: returns_policy_v1
 version: 1
 updated: 2025-06-01
+superseded: true
 ---
 
 Fictional demo data

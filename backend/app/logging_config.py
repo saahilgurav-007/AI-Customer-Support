@@ -93,4 +93,6 @@ def setup_logging(log_dir: Path | None = None) -> None:
 
     root.addHandler(console_handler)
     root.addHandler(file_handler)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     root._dmax_configured = True  # type: ignore[attr-defined]

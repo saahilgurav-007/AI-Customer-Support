@@ -14,9 +14,11 @@ from fastapi.responses import JSONResponse
 from app.config import Settings, get_settings
 from app.db import create_db_engine, create_session_factory, ensure_database_migrated
 from app.llm.base import LLMProvider
-from app.llm.gemini import GeminiProvider
+from app.llm.gemini import GeminiEmbeddingProvider, GeminiProvider
 from app.logging_config import request_id_var, setup_logging
 from app.prompts import load_system_prompt
+from app.rag.pipeline import RagPipeline
+from app.rag.vector_store import LocalQdrantVectorStore, VectorStoreLockError
 from app.routers import chat, health, session
 from app.security import generate_canary, register_secret, sanitize_error_text
 from app.traffic import TrafficController
@@ -27,6 +29,7 @@ logger = logging.getLogger(__name__)
 def create_app(
     settings: Settings | None = None,
     llm_provider: LLMProvider | None = None,
+    rag_pipeline: RagPipeline | None = None,
 ) -> FastAPI:
     setup_logging()
     cfg = settings or get_settings()
@@ -42,12 +45,55 @@ def create_app(
         app_name=cfg.APP_NAME,
         company_name=cfg.COMPANY_NAME,
         canary=canary,
+        version="support_v3.md",
+    )
+    context_system_prompt = load_system_prompt(
+        app_name=cfg.APP_NAME,
+        company_name=cfg.COMPANY_NAME,
+        canary=canary,
+        version="support_v4.md",
     )
 
     provider = llm_provider or GeminiProvider(
         api_key=cfg.GEMINI_API_KEY,
         model=cfg.GEMINI_MODEL,
     )
+
+    vector_store = None
+    if rag_pipeline is None:
+        if llm_provider is None:
+            try:
+                vector_store = LocalQdrantVectorStore(
+                    path=cfg.QDRANT_PATH,
+                    collection_name=cfg.QDRANT_COLLECTION,
+                )
+            except VectorStoreLockError as exc:
+                logger.warning("Qdrant local storage unavailable at startup: %s", exc)
+                vector_store = None
+            except Exception as exc:
+                logger.warning("Failed to open Qdrant local storage at startup: %s", exc)
+                vector_store = None
+            embedder = (
+                GeminiEmbeddingProvider(
+                    api_key=cfg.GEMINI_API_KEY,
+                    model=cfg.GEMINI_EMBED_MODEL,
+                    output_dimensionality=cfg.GEMINI_EMBED_DIM,
+                    batch_size=cfg.EMBED_BATCH_SIZE,
+                    batch_delay_seconds=cfg.EMBED_BATCH_DELAY_SECONDS,
+                )
+                if vector_store is not None
+                else None
+            )
+        else:
+            embedder = None
+        rag_pipeline = RagPipeline(
+            embedder=embedder,
+            vector_store=vector_store,
+            context_system_prompt=context_system_prompt,
+            no_context_system_prompt=system_prompt,
+            top_k=cfg.RAG_TOP_K,
+            floor_score=cfg.RAG_FLOOR_SCORE,
+        )
 
     traffic = TrafficController(
         rate_limit_per_min=cfg.RATE_LIMIT_PER_MIN,
@@ -83,6 +129,8 @@ def create_app(
             yield
         finally:
             shutdown_event.set()
+            if vector_store is not None:
+                vector_store.close()
 
     app = FastAPI(title=cfg.APP_NAME, version="1.0.0", lifespan=lifespan)
     app.state.shutdown_event = shutdown_event
@@ -106,6 +154,7 @@ def create_app(
     app.state.system_prompt = system_prompt
     app.state.canary = canary
     app.state.traffic = traffic
+    app.state.rag_pipeline = rag_pipeline
 
     app.add_middleware(
         CORSMiddleware,

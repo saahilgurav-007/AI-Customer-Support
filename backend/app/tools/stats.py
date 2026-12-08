@@ -36,6 +36,17 @@ def main() -> int:
     latencies = [r.latency_ms for r in rows if r.latency_ms is not None]
     avg_latency = (sum(latencies) / len(latencies)) if latencies else 0.0
 
+    context_count = sum(1 for r in rows if r.mode == "context")
+    no_context_count = sum(1 for r in rows if r.mode == "no_context")
+    total_embed_calls = sum(r.embed_calls or 0 for r in rows)
+    top_scores = [r.retrieval_top_score for r in rows if r.retrieval_top_score is not None]
+    avg_top_score = (sum(top_scores) / len(top_scores)) if top_scores else 0.0
+    embed_fallbacks = sum(
+        1
+        for r in rows
+        if r.mode == "no_context" and r.retrieval_top_score is None
+    )
+
     print("=== DMax Assistant Daily Usage Stats (UTC Today) ===")
     print(f"Requests:        {total_requests}")
     print(f"Input tokens:    {total_input_tokens}")
@@ -45,6 +56,11 @@ def main() -> int:
     print(f"Errors:          {count_errors}")
     print(f"Flagged count:   {count_flagged}")
     print(f"Avg latency ms:  {avg_latency:.1f}")
+    print(f"Context mode:    {context_count}")
+    print(f"No-context mode: {no_context_count}")
+    print(f"Embedding calls: {total_embed_calls}")
+    print(f"Avg top score:   {avg_top_score:.4f}")
+    print(f"Embed fallbacks: {embed_fallbacks}")
     return 0
 
 

@@ -1,4 +1,4 @@
-import { RateLimitErrorInfo } from "./types";
+import { RateLimitErrorInfo, SourceRef } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
@@ -44,8 +44,13 @@ export async function fetchSessionToken(): Promise<SessionTokenResult> {
 
 export interface StreamChatHandlers {
   onMeta?: (data: { conversation_id: string; request_id?: string }) => void;
+  onSources?: (data: { sources: SourceRef[] }) => void;
   onDelta: (text: string) => void;
-  onDone?: (data: { status: "complete" | "partial" | "error"; message_id?: string | null }) => void;
+  onDone?: (data: {
+    status: "complete" | "partial" | "error";
+    message_id?: string | null;
+    cited?: number[];
+  }) => void;
   onErrorEvent?: (data: { code: string; message: string }) => void;
 }
 
@@ -139,6 +144,10 @@ export async function streamChat(
 
     if (eventName === "meta" && handlers.onMeta) {
       handlers.onMeta(parsed as { conversation_id: string; request_id?: string });
+    } else if (eventName === "sources" && handlers.onSources) {
+      if (Array.isArray(parsed.sources)) {
+        handlers.onSources({ sources: parsed.sources as SourceRef[] });
+      }
     } else if (eventName === "delta") {
       if (typeof parsed.text === "string") {
         handlers.onDelta(parsed.text);
@@ -147,7 +156,11 @@ export async function streamChat(
       receivedDone = true;
       if (handlers.onDone) {
         handlers.onDone(
-          parsed as { status: "complete" | "partial" | "error"; message_id?: string | null }
+          parsed as {
+            status: "complete" | "partial" | "error";
+            message_id?: string | null;
+            cited?: number[];
+          }
         );
       }
     } else if (eventName === "error") {
