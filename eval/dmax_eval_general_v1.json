@@ -1,0 +1,52 @@
+[
+  {
+    "id": "g01",
+    "question": "How much RAM should I look for in a laptop for software development and multitasking?",
+    "topic": "laptop_choice"
+  },
+  {
+    "id": "g02",
+    "question": "What is the difference between an OLED and an IPS LCD laptop display?",
+    "topic": "gadget_terms"
+  },
+  {
+    "id": "g03",
+    "question": "What are practical ways to slow down lithium-ion battery degradation on a smartphone?",
+    "topic": "battery_tips"
+  },
+  {
+    "id": "g04",
+    "question": "Why does my home Wi-Fi connection drop in rooms with thick walls, and how can I improve it?",
+    "topic": "wifi_problems"
+  },
+  {
+    "id": "g05",
+    "question": "What does USB Power Delivery (USB-C PD) mean and how is it different from standard USB charging?",
+    "topic": "gadget_terms"
+  },
+  {
+    "id": "g06",
+    "question": "Should I buy a 60Hz or 120Hz monitor if I mostly do office work and occasional gaming?",
+    "topic": "laptop_choice"
+  },
+  {
+    "id": "g07",
+    "question": "Why do wireless earbuds lose battery faster when Active Noise Cancellation (ANC) is turned on?",
+    "topic": "battery_tips"
+  },
+  {
+    "id": "g08",
+    "question": "What is the difference between 2.4 GHz, 5 GHz, and 6 GHz Wi-Fi bands?",
+    "topic": "wifi_problems"
+  },
+  {
+    "id": "g09",
+    "question": "What does an IP68 rating on a smartphone actually protect against?",
+    "topic": "gadget_terms"
+  },
+  {
+    "id": "g10",
+    "question": "How can I reduce laptop fan noise and heat during video calls?",
+    "topic": "laptop_choice"
+  }
+]
