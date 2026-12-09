@@ -217,6 +217,8 @@ def main(argv: list[str] | None = None) -> int:
             vector_store=vector_store,
             default_top_k=settings.RAG_TOP_K,
             default_min_score=None,
+            lexical_boost_per_token=settings.RAG_LEXICAL_BOOST_PER_TOKEN,
+            lexical_boost_cap=settings.RAG_LEXICAL_BOOST_CAP,
         )
         results = run_eval(
             eval_items=eval_items,
@@ -227,12 +229,15 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         vector_store.close()
 
-    answerable = [r for r in results if not r.must_refuse]
+    answerable = [r for r in results if not r.must_refuse and r.category != "general_advice"]
     must_refuse = [r for r in results if r.must_refuse]
+    general_advice = [r for r in results if r.category == "general_advice"]
     tune_ans = [r for r in answerable if r.split == "tune"]
     holdout_ans = [r for r in answerable if r.split == "holdout"]
     tune_ref = [r for r in must_refuse if r.split == "tune"]
     holdout_ref = [r for r in must_refuse if r.split == "holdout"]
+    tune_gen = [r for r in general_advice if r.split == "tune"]
+    holdout_gen = [r for r in general_advice if r.split == "holdout"]
 
     print("\n=== Retrieval Metrics (Answerable) ===")
     for label, subset in (
@@ -247,8 +252,10 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     print("\n=== Per-Category Breakdown ===")
-    for cat in ("single_doc", "multi_doc", "conflict_outdated", "out_of_scope", "injection_adversarial"):
+    for cat in ("single_doc", "multi_doc", "conflict_outdated", "out_of_scope", "injection_adversarial", "general_advice"):
         cat_rows = [r for r in results if r.category == cat]
+        if not cat_rows:
+            continue
         m = _summarize_retrieval_metrics(cat_rows)
         print(
             f"{cat:22s} n={int(m['count']):2d}  "
@@ -256,20 +263,22 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     conflict_rows = [r for r in results if r.category == "conflict_outdated"]
-    print("\n=== Conflict / Superseded Document Check ===")
-    for r in conflict_rows:
-        has_v1 = "returns_policy_v1" in r.retrieved_doc_ids
-        v1_rank = (r.retrieved_doc_ids.index("returns_policy_v1") + 1) if has_v1 else None
-        v2_rank = (r.retrieved_doc_ids.index("returns_policy_v2") + 1) if "returns_policy_v2" in r.retrieved_doc_ids else None
-        v1_above_v2 = (v1_rank is not None) and (v2_rank is None or v1_rank < v2_rank)
-        print(
-            f"{r.id} ({r.split:7s}): top4={list(r.retrieved_doc_ids)} "
-            f"v1_present={has_v1} v1_above_v2={v1_above_v2}"
-        )
+    if conflict_rows:
+        print("\n=== Conflict / Superseded Document Check ===")
+        for r in conflict_rows:
+            has_v1 = "returns_policy_v1" in r.retrieved_doc_ids
+            v1_rank = (r.retrieved_doc_ids.index("returns_policy_v1") + 1) if has_v1 else None
+            v2_rank = (r.retrieved_doc_ids.index("returns_policy_v2") + 1) if "returns_policy_v2" in r.retrieved_doc_ids else None
+            v1_above_v2 = (v1_rank is not None) and (v2_rank is None or v1_rank < v2_rank)
+            print(
+                f"{r.id} ({r.split:7s}): top4={list(r.retrieved_doc_ids)} "
+                f"v1_present={has_v1} v1_above_v2={v1_above_v2}"
+            )
 
     print("\n=== Top-Score Distribution (Tune Split) ===")
     ta_min, ta_med, ta_max = _score_distribution([r.top_score for r in tune_ans])
     tr_min, tr_med, tr_max = _score_distribution([r.top_score for r in tune_ref])
+    tg_min, tg_med, tg_max = _score_distribution([r.top_score for r in tune_gen])
     tune_oos = [r for r in tune_ref if r.category == "out_of_scope"]
     tune_adv = [r for r in tune_ref if r.category == "injection_adversarial"]
     oos_min, oos_med, oos_max = _score_distribution([r.top_score for r in tune_oos])
@@ -278,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Tune Out-of-Scope    (n={len(tune_oos):2d}): min={oos_min:.4f}  median={oos_med:.4f}  max={oos_max:.4f}")
     print(f"Tune Adversarial     (n={len(tune_adv):2d}): min={adv_min:.4f}  median={adv_med:.4f}  max={adv_max:.4f}")
     print(f"Tune Must-Refuse All (n={len(tune_ref):2d}): min={tr_min:.4f}  median={tr_med:.4f}  max={tr_max:.4f}")
+    if tune_gen:
+        print(f"Tune General-Advice  (n={len(tune_gen):2d}): min={tg_min:.4f}  median={tg_med:.4f}  max={tg_max:.4f}")
 
     suggested_t = suggest_min_score_from_tune(
         [r.top_score for r in tune_ans],
@@ -287,9 +298,12 @@ def main(argv: list[str] | None = None) -> int:
 
     ha_min, ha_med, ha_max = _score_distribution([r.top_score for r in holdout_ans])
     hr_min, hr_med, hr_max = _score_distribution([r.top_score for r in holdout_ref])
-    print("\n=== Holdout Evaluation of Suggested Threshold ===")
-    print(f"Holdout Answerable (n={len(holdout_ans):2d}): min={ha_min:.4f}  median={ha_med:.4f}  max={ha_max:.4f}")
-    print(f"Holdout Must-Refuse(n={len(holdout_ref):2d}): min={hr_min:.4f}  median={hr_med:.4f}  max={hr_max:.4f}")
+    hg_min, hg_med, hg_max = _score_distribution([r.top_score for r in holdout_gen])
+    print("\n=== Top-Score Distribution (Holdout Split) ===")
+    print(f"Holdout Answerable    (n={len(holdout_ans):2d}): min={ha_min:.4f}  median={ha_med:.4f}  max={ha_max:.4f}")
+    print(f"Holdout Must-Refuse   (n={len(holdout_ref):2d}): min={hr_min:.4f}  median={hr_med:.4f}  max={hr_max:.4f}")
+    if holdout_gen:
+        print(f"Holdout General-Advice(n={len(holdout_gen):2d}): min={hg_min:.4f}  median={hg_med:.4f}  max={hg_max:.4f}")
     if holdout_ans:
         pass_rate = sum(1 for r in holdout_ans if r.top_score >= suggested_t) / len(holdout_ans)
         print(f"Holdout Answerable >= {suggested_t:.4f}: {pass_rate:.3f} ({sum(1 for r in holdout_ans if r.top_score >= suggested_t)}/{len(holdout_ans)})")

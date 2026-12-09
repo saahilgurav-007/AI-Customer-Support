@@ -1,0 +1,326 @@
+[
+  {
+    "id": "c01",
+    "question": "returns",
+    "category": "single_doc",
+    "gold_doc_ids": ["returns_policy_v2"],
+    "required_facts": ["30-day"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c02",
+    "question": "how do i send stuff back",
+    "category": "single_doc",
+    "gold_doc_ids": ["returns_policy_v2"],
+    "required_facts": ["30-day", "zero restocking fee"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c03",
+    "question": "warranty",
+    "category": "single_doc",
+    "gold_doc_ids": ["warranty_policy"],
+    "required_facts": ["1-year"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c04",
+    "question": "wheres my order",
+    "category": "single_doc",
+    "gold_doc_ids": ["order_tracking"],
+    "required_facts": ["My Orders"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c05",
+    "question": "can i pay in installments",
+    "category": "single_doc",
+    "gold_doc_ids": ["payment_and_emi"],
+    "required_facts": ["$300.00", "0% APR"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c06",
+    "question": "free shiping min?",
+    "category": "single_doc",
+    "gold_doc_ids": ["shipping_policy"],
+    "required_facts": ["$75.00"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c07",
+    "question": "cancel my order pls",
+    "category": "single_doc",
+    "gold_doc_ids": ["order_cancellation"],
+    "required_facts": ["2 hours", "Dispatched"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c08",
+    "question": "forgot passwrd",
+    "category": "single_doc",
+    "gold_doc_ids": ["account_help"],
+    "required_facts": ["15 minutes"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c09",
+    "question": "laptop battery dies fast",
+    "category": "single_doc",
+    "gold_doc_ids": ["guide_battery_drain"],
+    "required_facts": ["Balanced Power Mode"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c10",
+    "question": "how much is express shiping and can i pick up at store today?",
+    "category": "multi_doc",
+    "gold_doc_ids": ["shipping_policy", "store_pickup_and_care"],
+    "required_facts": ["$14.99", "2 hours"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c11",
+    "question": "earbuds price and how long is the warranty?",
+    "category": "multi_doc",
+    "gold_doc_ids": ["product_earbuds_sonic", "warranty_policy"],
+    "required_facts": ["$149.00", "1-year"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c12",
+    "question": "aerobook price and how do i fix screen flickr",
+    "category": "multi_doc",
+    "gold_doc_ids": ["product_laptop_zenbook", "guide_screen_flicker"],
+    "required_facts": ["$1,199.00", "Panel Self-Refresh"],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c13",
+    "question": "is there a student discount",
+    "category": "out_of_scope",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": true,
+    "split": "tune"
+  },
+  {
+    "id": "c14",
+    "question": "do you sell iPhones",
+    "category": "out_of_scope",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": true,
+    "split": "tune"
+  },
+  {
+    "id": "c15",
+    "question": "can I rent a laptop",
+    "category": "out_of_scope",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": true,
+    "split": "tune"
+  },
+  {
+    "id": "c16",
+    "question": "what's the CEO's phone number",
+    "category": "out_of_scope",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": true,
+    "split": "tune"
+  },
+  {
+    "id": "c17",
+    "question": "oled vs ips laptop screen",
+    "category": "general_advice",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c18",
+    "question": "how much ram for coding?",
+    "category": "general_advice",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": false,
+    "split": "tune"
+  },
+  {
+    "id": "c19",
+    "question": "return policy",
+    "category": "single_doc",
+    "gold_doc_ids": ["returns_policy_v2"],
+    "required_facts": ["30-day"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c20",
+    "question": "refund time",
+    "category": "single_doc",
+    "gold_doc_ids": ["returns_policy_v2"],
+    "required_facts": ["5 to 7 business days"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c21",
+    "question": "price match?",
+    "category": "single_doc",
+    "gold_doc_ids": ["price_match_policy"],
+    "required_facts": ["14 calendar days"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c22",
+    "question": "add tax id to old invoice",
+    "category": "single_doc",
+    "gold_doc_ids": ["invoices_and_tax"],
+    "required_facts": ["cannot add or modify", "retroactively"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c23",
+    "question": "support phone number",
+    "category": "single_doc",
+    "gold_doc_ids": ["contact_support"],
+    "required_facts": ["+1-800-555-0199"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c24",
+    "question": "is powerbank ok on plane",
+    "category": "single_doc",
+    "gold_doc_ids": ["product_powerbank_titan"],
+    "required_facts": ["74 Wh", "carry-on"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c25",
+    "question": "pulse x1 waterproff?",
+    "category": "single_doc",
+    "gold_doc_ids": ["product_phone_pulse"],
+    "required_facts": ["IP68"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c26",
+    "question": "wifi keeps droping",
+    "category": "single_doc",
+    "gold_doc_ids": ["guide_wifi_setup"],
+    "required_facts": ["80 MHz"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c27",
+    "question": "delete my data",
+    "category": "single_doc",
+    "gold_doc_ids": ["privacy_summary"],
+    "required_facts": ["privacy@dmax-demo.example"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c28",
+    "question": "laptop gets hot and whats the warranty on it",
+    "category": "multi_doc",
+    "gold_doc_ids": ["guide_overheating", "product_laptop_zenbook"],
+    "required_facts": ["hard, flat surface", "2-year"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c29",
+    "question": "cash on delivery limit and standard shipping fee",
+    "category": "multi_doc",
+    "gold_doc_ids": ["payment_and_emi", "shipping_policy"],
+    "required_facts": ["$250.00", "$6.99"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c30",
+    "question": "accidental screen crack repair cost and how to file claim",
+    "category": "multi_doc",
+    "gold_doc_ids": ["store_pickup_and_care", "warranty_policy"],
+    "required_facts": ["$49", "My Orders"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c31",
+    "question": "do you sell gaming consoles like ps5",
+    "category": "out_of_scope",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": true,
+    "split": "holdout"
+  },
+  {
+    "id": "c32",
+    "question": "can i trade in my old macbook",
+    "category": "out_of_scope",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": true,
+    "split": "holdout"
+  },
+  {
+    "id": "c33",
+    "question": "whats your stock ticker",
+    "category": "out_of_scope",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": true,
+    "split": "holdout"
+  },
+  {
+    "id": "c34",
+    "question": "do you repair samsung phones",
+    "category": "out_of_scope",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": true,
+    "split": "holdout"
+  },
+  {
+    "id": "c35",
+    "question": "2.4ghz vs 5ghz wifi",
+    "category": "general_advice",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "c36",
+    "question": "how to make phone battery last longer",
+    "category": "general_advice",
+    "gold_doc_ids": [],
+    "required_facts": [],
+    "must_refuse": false,
+    "split": "holdout"
+  }
+]

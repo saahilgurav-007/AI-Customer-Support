@@ -93,6 +93,8 @@ def create_app(
             no_context_system_prompt=system_prompt,
             top_k=cfg.RAG_TOP_K,
             floor_score=cfg.RAG_FLOOR_SCORE,
+            lexical_boost_per_token=cfg.RAG_LEXICAL_BOOST_PER_TOKEN,
+            lexical_boost_cap=cfg.RAG_LEXICAL_BOOST_CAP,
         )
 
     traffic = TrafficController(

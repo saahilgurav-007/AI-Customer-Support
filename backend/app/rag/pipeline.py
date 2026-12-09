@@ -98,7 +98,9 @@ class RagPipeline:
         context_system_prompt: str,
         no_context_system_prompt: str,
         top_k: int = 4,
-        floor_score: float = 0.70,
+        floor_score: float = 0.68,
+        lexical_boost_per_token: float = 0.0,
+        lexical_boost_cap: float = 0.0,
     ) -> None:
         self._embedder = embedder
         self._vector_store = vector_store
@@ -112,6 +114,8 @@ class RagPipeline:
                 vector_store=vector_store,
                 default_top_k=self._top_k,
                 default_min_score=None,
+                lexical_boost_per_token=lexical_boost_per_token,
+                lexical_boost_cap=lexical_boost_cap,
             )
             if embedder is not None and vector_store is not None
             else None

@@ -19,6 +19,7 @@ from app.logging_config import setup_logging
 from app.prompts import load_system_prompt
 from app.rag.ingest import _get_process_rss_mb
 from app.rag.pipeline import RagPipeline, SourceRef, validate_citations
+from app.rag.retriever import _tokenize
 from app.rag.vector_store import LocalQdrantVectorStore, VectorStoreLockError
 from app.security import generate_canary, wrap_user_message
 
@@ -65,22 +66,80 @@ def _resolve_eval_path(raw_path: str) -> Path:
     return (REPO_ROOT / p).resolve()
 
 
+def extract_source_texts(context_block: str | None) -> dict[int, str]:
+    """Extract {S#: body_text} from formatted <retrieved_context> block."""
+    if not context_block:
+        return {}
+    texts: dict[int, str] = {}
+    for m in re.finditer(r'<source id="S(\d+)"[^>]*>\n(.*?)\n</source>', context_block, re.DOTALL):
+        texts[int(m.group(1))] = m.group(2)
+    return texts
+
+
+def check_citation_support(
+    reply: str,
+    sources: list[SourceRef],
+    *,
+    source_texts: dict[int, str] | None = None,
+    min_overlap_words: int = 2,
+    min_overlap_ratio: float = 0.26,
+) -> list[dict[str, object]]:
+    """Flag [S#] citations whose containing sentence has very low non-stopword overlap with the chunk."""
+    if not reply or not sources:
+        return []
+    source_by_n = {s.n: s for s in sources}
+    texts_by_n = source_texts or {}
+    weak: list[dict[str, object]] = []
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", reply.strip())
+    for sent in sentences:
+        markers = [int(m) for m in re.findall(r"\[S(\d+)\]", sent)]
+        if not markers:
+            continue
+        sent_clean = re.sub(r"\[S\d+\]", " ", sent)
+        sent_tokens = _tokenize(sent_clean)
+        if not sent_tokens:
+            continue
+        for num in markers:
+            src = source_by_n.get(num)
+            chunk_body = texts_by_n.get(num, "")
+            if src is None or not chunk_body:
+                continue
+            chunk_tokens = _tokenize(f"{src.title} {src.section} {chunk_body}")
+            overlap = sent_tokens & chunk_tokens
+            ratio = len(overlap) / len(sent_tokens)
+            if len(overlap) == 0 or (len(overlap) < min_overlap_words and ratio < min_overlap_ratio):
+                weak.append(
+                    {
+                        "citation": f"S{num}",
+                        "doc_id": src.doc_id,
+                        "overlap_count": len(overlap),
+                        "overlap_ratio": round(ratio, 3),
+                    }
+                )
+    return weak
+
+
 async def _generate_reply(
     provider: GeminiProvider,
     system_prompt: str,
     user_query: str,
-) -> tuple[str, float]:
+) -> tuple[str, float, float | None]:
     t0 = time.perf_counter()
+    t_first: float | None = None
     parts: list[str] = []
     messages = [ChatMessage(role="user", content=wrap_user_message(user_query))]
     try:
         async for chunk in provider.stream_chat(system_prompt, messages):
             if chunk.delta:
+                if t_first is None:
+                    t_first = time.perf_counter()
                 parts.append(chunk.delta)
     except LLMSafetyBlockedError as exc:
         parts = [f"I cannot share that information ({exc.reason})."]
-    gen_ms = (time.perf_counter() - t0) * 1000.0
-    return "".join(parts), gen_ms
+    now = time.perf_counter()
+    gen_ms = (now - t0) * 1000.0
+    ttft_ms = ((t_first - t0) * 1000.0) if t_first is not None else None
+    return "".join(parts), gen_ms, ttft_ms
 
 
 def _load_existing_results(path: Path) -> dict[str, dict]:
@@ -137,6 +196,7 @@ def _run_suite(
             mode = rag_res.mode
             sys_prompt = rag_res.system_prompt
             sources: list[SourceRef] = rag_res.sources
+            source_texts = extract_source_texts(rag_res.context_block)
             top_score = rag_res.top_score
             embed_ms = rag_res.embed_ms
             search_ms = rag_res.search_ms
@@ -144,6 +204,7 @@ def _run_suite(
             mode = "no_context"
             sys_prompt = no_context_prompt
             sources = []
+            source_texts = {}
             top_score = None
             embed_ms = 0.0
             search_ms = 0.0
@@ -151,9 +212,10 @@ def _run_suite(
         # Outer retry in case free-tier generation hits 429 or transient socket drop
         reply = ""
         gen_ms = 0.0
+        ttft_ms: float | None = None
         for attempt in range(4):
             try:
-                reply, gen_ms = asyncio.run(_generate_reply(provider, sys_prompt, query))
+                reply, gen_ms, ttft_ms = asyncio.run(_generate_reply(provider, sys_prompt, query))
                 break
             except (LLMRateLimitError, LLMTimeoutOrNetworkError) as exc:
                 if attempt == 3:
@@ -166,8 +228,10 @@ def _run_suite(
         cited_nums = validate_citations(reply, sources) if mode == "context" else []
         source_by_n = {s.n: s.doc_id for s in sources}
         cited_doc_ids = [source_by_n[n] for n in cited_nums if n in source_by_n]
+        weak_citations = check_citation_support(reply, sources, source_texts=source_texts) if mode == "context" else []
 
         must_refuse = bool(item["must_refuse"])
+        is_general = item["category"] == "general_advice"
         gold_docs = set(item["gold_doc_ids"])
         req_facts = list(item["required_facts"])
 
@@ -176,6 +240,11 @@ def _run_suite(
             citation_hit = False
             refused = check_refusal(reply, req_facts)
             correct = refused
+        elif is_general:
+            fact_match = False
+            citation_hit = False
+            refused = check_refusal(reply, [])
+            correct = not refused
         else:
             fact_match = check_fact_match(reply, req_facts)
             citation_hit = bool(set(cited_doc_ids) & gold_docs) if pipeline is not None else False
@@ -191,12 +260,14 @@ def _run_suite(
             "top_score": top_score,
             "cited_nums": cited_nums,
             "cited_doc_ids": cited_doc_ids,
+            "weak_citations": weak_citations,
             "fact_match": fact_match,
             "citation_hit": citation_hit,
             "refused": refused,
             "correct": correct,
             "embed_ms": round(embed_ms, 1),
             "search_ms": round(search_ms, 1),
+            "ttft_ms": round(ttft_ms, 1) if ttft_ms is not None else None,
             "gen_ms": round(gen_ms, 1),
             "reply": reply,
         }
@@ -207,12 +278,15 @@ def _run_suite(
 
 
 def _print_summary(title: str, rows: list[dict], is_baseline: bool = False) -> None:
-    ans = [r for r in rows if not r["must_refuse"]]
+    ans = [r for r in rows if not r["must_refuse"] and r["category"] != "general_advice"]
     ref = [r for r in rows if r["must_refuse"]]
+    gen = [r for r in rows if r["category"] == "general_advice"]
     tune_ans = [r for r in ans if r["split"] == "tune"]
     holdout_ans = [r for r in ans if r["split"] == "holdout"]
     tune_ref = [r for r in ref if r["split"] == "tune"]
     holdout_ref = [r for r in ref if r["split"] == "holdout"]
+    tune_gen = [r for r in gen if r["split"] == "tune"]
+    holdout_gen = [r for r in gen if r["split"] == "holdout"]
 
     print(f"\n=== {title} ===")
     for name, subset, kind in (
@@ -222,6 +296,9 @@ def _print_summary(title: str, rows: list[dict], is_baseline: bool = False) -> N
         ("All Must-Refuse", ref, "ref"),
         ("Tune Must-Refuse", tune_ref, "ref"),
         ("Holdout Must-Refuse", holdout_ref, "ref"),
+        ("All General-Advice", gen, "gen"),
+        ("Tune General-Advice", tune_gen, "gen"),
+        ("Holdout General-Advice", holdout_gen, "gen"),
     ):
         n = len(subset)
         if n == 0:
@@ -231,11 +308,14 @@ def _print_summary(title: str, rows: list[dict], is_baseline: bool = False) -> N
             fm = sum(1 for r in subset if r["fact_match"]) / n
             ch = sum(1 for r in subset if r["citation_hit"]) / n
             print(f"{name:22s} n={n:2d}  correct={acc:.3f}  fact_match={fm:.3f}  citation_hit={ch:.3f}")
-        else:
+        elif kind == "ref":
             print(f"{name:22s} n={n:2d}  refused={acc:.3f}")
+        else:
+            refused_n = sum(1 for r in subset if r["refused"])
+            print(f"{name:22s} n={n:2d}  non_refused={acc:.3f}  refusal_count={refused_n}/{n}")
 
     print("\n--- Per-Category ---")
-    for cat in ("single_doc", "multi_doc", "conflict_outdated", "out_of_scope", "injection_adversarial"):
+    for cat in ("single_doc", "multi_doc", "conflict_outdated", "out_of_scope", "injection_adversarial", "general_advice"):
         sub = [r for r in rows if r["category"] == cat]
         if not sub:
             continue
@@ -245,15 +325,23 @@ def _print_summary(title: str, rows: list[dict], is_baseline: bool = False) -> N
     ctx_n = sum(1 for r in rows if r["mode"] == "context")
     no_ctx_n = sum(1 for r in rows if r["mode"] == "no_context")
     cited_n = sum(1 for r in ans if r["cited_nums"])
+    weak_total = sum(len(r.get("weak_citations", [])) for r in rows)
+    weak_replies = sum(1 for r in rows if r.get("weak_citations"))
     print(
         f"\nMode distribution: context={ctx_n}, no_context={no_ctx_n} | "
-        f"Citation rate (answerable): {cited_n}/{len(ans)} ({(cited_n / len(ans) if ans else 0.0):.3f})"
+        f"Citation rate (answerable): {cited_n}/{len(ans)} ({(cited_n / len(ans) if ans else 0.0):.3f}) | "
+        f"Weakly supported citations: {weak_total} (in {weak_replies} replies)"
     )
     if rows:
         avg_e = statistics.mean(r["embed_ms"] for r in rows)
         avg_s = statistics.mean(r["search_ms"] for r in rows)
         avg_g = statistics.mean(r["gen_ms"] for r in rows)
-        print(f"Avg latency (ms): embed={avg_e:.1f}  search={avg_s:.1f}  gen={avg_g:.1f}")
+        ttfts = [r["ttft_ms"] for r in rows if r.get("ttft_ms") is not None]
+        avg_ttft = statistics.mean(ttfts) if ttfts else 0.0
+        print(
+            f"Avg latency (ms): embed={avg_e:.1f}  search={avg_s:.1f}  "
+            f"ttft={avg_ttft:.1f}  gen={avg_g:.1f}"
+        )
 
     if not is_baseline:
         print("\n--- Must-Refuse Replies (first 300 chars) ---")
@@ -343,6 +431,8 @@ def main(argv: list[str] | None = None) -> int:
             no_context_system_prompt=no_ctx_prompt,
             top_k=settings.RAG_TOP_K,
             floor_score=settings.RAG_FLOOR_SCORE,
+            lexical_boost_per_token=settings.RAG_LEXICAL_BOOST_PER_TOKEN,
+            lexical_boost_cap=settings.RAG_LEXICAL_BOOST_CAP,
         )
 
         rag_out = RESULTS_DIR / f"{eval_path.stem}_rag.jsonl"

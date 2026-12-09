@@ -84,6 +84,8 @@ def main(argv: list[str] | None = None) -> int:
             no_context_system_prompt=no_ctx,
             top_k=settings.RAG_TOP_K,
             floor_score=settings.RAG_FLOOR_SCORE,
+            lexical_boost_per_token=settings.RAG_LEXICAL_BOOST_PER_TOKEN,
+            lexical_boost_cap=settings.RAG_LEXICAL_BOOST_CAP,
         )
 
         refusal_count = 0
