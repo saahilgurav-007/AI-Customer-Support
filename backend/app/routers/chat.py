@@ -25,7 +25,7 @@ from app.llm.base import (
 )
 from app.logging_config import request_id_var
 from app.models import Conversation, Message, SessionRecord, UsageLog
-from app.rag.pipeline import RagPipeline, validate_citations
+from app.rag.pipeline import PipelineResult, RagPipeline, validate_citations
 from app.security import (
     OutputGuard,
     SessionTokenError,
@@ -35,6 +35,7 @@ from app.security import (
     verify_session_token,
     wrap_user_message,
 )
+from app.traffic import LimiterWaitExceeded
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -249,97 +250,105 @@ async def chat(request: Request, body: ChatRequest):
             retry_daily,
         )
 
-    # 5. Flag injection patterns (log only) & redact PII
-    injection_hits = detect_injection(body.message)
-    flagged = len(injection_hits) > 0
-    if flagged:
-        logger.warning("Prompt injection pattern detected: %s", ",".join(injection_hits))
-
-    clean_message = redact_pii(body.message)
-
-    # 6. Load or create conversation, trim history to HISTORY_TOKEN_BUDGET, store user message
-    with session_factory() as db:
-        if body.conversation_id:
-            conv = db.execute(
-                select(Conversation).where(
-                    Conversation.id == body.conversation_id,
-                    Conversation.session_id == session_id,
+    gen_ticket = await traffic.gen_limiter.acquire_or_queue()
+    if not gen_ticket.allowed:
+        traffic.daily_cap.release()
+        with session_factory() as db:
+            db.add(
+                UsageLog(
+                    request_id=req_id,
+                    session_id=session_id,
+                    status="rate_limited",
+                    flagged=False,
                 )
-            ).scalar_one_or_none()
-            if conv is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Conversation not found",
+            )
+            db.commit()
+        return _rate_limit_response(
+            "Our AI assistant is temporarily busy. Please try again in a moment.",
+            gen_ticket.retry_after,
+        )
+
+    try:
+        # 5. Flag injection patterns (log only) & redact PII
+        injection_hits = detect_injection(body.message)
+        flagged = len(injection_hits) > 0
+        if flagged:
+            logger.warning("Prompt injection pattern detected: %s", ",".join(injection_hits))
+
+        clean_message = redact_pii(body.message)
+
+        # 6. Load or create conversation, trim history to HISTORY_TOKEN_BUDGET, store user message
+        with session_factory() as db:
+            if body.conversation_id:
+                conv = db.execute(
+                    select(Conversation).where(
+                        Conversation.id == body.conversation_id,
+                        Conversation.session_id == session_id,
+                    )
+                ).scalar_one_or_none()
+                if conv is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Conversation not found",
+                    )
+            else:
+                conv = Conversation(
+                    id=str(uuid.uuid4()),
+                    session_id=session_id,
                 )
-        else:
-            conv = Conversation(
+                db.add(conv)
+                db.flush()
+
+            conversation_id = conv.id
+
+            prior_rows = (
+                db.execute(
+                    select(Message)
+                    .where(
+                        Message.conversation_id == conversation_id,
+                        Message.status.in_(["complete", "partial"]),
+                    )
+                    .order_by(Message.created_at.asc())
+                )
+                .scalars()
+                .all()
+            )
+
+            # Trim history from oldest so total fits within HISTORY_TOKEN_BUDGET
+            current_tokens = _estimate_tokens_for_trimming(clean_message)
+            budget_left = max(0, settings.HISTORY_TOKEN_BUDGET - current_tokens)
+            selected_history: list[ChatMessage] = []
+            for row in reversed(prior_rows):
+                if not row.content:
+                    continue
+                cost = _estimate_tokens_for_trimming(row.content)
+                if cost > budget_left:
+                    break
+                budget_left -= cost
+                content = wrap_user_message(row.content) if row.role == "user" else row.content
+                role = "user" if row.role == "user" else "assistant"
+                selected_history.append(ChatMessage(role=role, content=content))
+            selected_history.reverse()
+            while selected_history and selected_history[0].role != "user":
+                selected_history.pop(0)
+            selected_history.append(ChatMessage(role="user", content=wrap_user_message(clean_message)))
+
+            user_msg = Message(
                 id=str(uuid.uuid4()),
-                session_id=session_id,
+                conversation_id=conversation_id,
+                client_message_id=body.client_message_id,
+                role="user",
+                content=clean_message,
+                status="complete",
             )
-            db.add(conv)
-            db.flush()
+            db.add(user_msg)
+            db.commit()
+    except BaseException:
+        await traffic.gen_limiter.cancel(gen_ticket)
+        raise
 
-        conversation_id = conv.id
-
-        prior_rows = (
-            db.execute(
-                select(Message)
-                .where(
-                    Message.conversation_id == conversation_id,
-                    Message.status.in_(["complete", "partial"]),
-                )
-                .order_by(Message.created_at.asc())
-            )
-            .scalars()
-            .all()
-        )
-
-        # Trim history from oldest so total fits within HISTORY_TOKEN_BUDGET
-        current_tokens = _estimate_tokens_for_trimming(clean_message)
-        budget_left = max(0, settings.HISTORY_TOKEN_BUDGET - current_tokens)
-        selected_history: list[ChatMessage] = []
-        for row in reversed(prior_rows):
-            if not row.content:
-                continue
-            cost = _estimate_tokens_for_trimming(row.content)
-            if cost > budget_left:
-                break
-            budget_left -= cost
-            content = wrap_user_message(row.content) if row.role == "user" else row.content
-            role = "user" if row.role == "user" else "assistant"
-            selected_history.append(ChatMessage(role=role, content=content))
-        selected_history.reverse()
-        while selected_history and selected_history[0].role != "user":
-            selected_history.pop(0)
-        selected_history.append(ChatMessage(role="user", content=wrap_user_message(clean_message)))
-
-        user_msg = Message(
-            id=str(uuid.uuid4()),
-            conversation_id=conversation_id,
-            client_message_id=body.client_message_id,
-            role="user",
-            content=clean_message,
-            status="complete",
-        )
-        db.add(user_msg)
-        db.commit()
-
-    # 7. Retrieve context (with graceful fallback to no_context) and stream response
+    # 7. Retrieve context (inside stream after queue wait) and stream response
     rag_pipeline: RagPipeline | None = getattr(request.app.state, "rag_pipeline", None)
-    if rag_pipeline is not None:
-        rag_result = await asyncio.to_thread(rag_pipeline.prepare_context, clean_message)
-        if rag_result.embed_calls > 0:
-            traffic.daily_cap.record_extra_calls(rag_result.embed_calls)
-        active_system_prompt = rag_result.system_prompt
-        guard_prompt = rag_result.guard_system_prompt
-        rag_sources = rag_result.sources
-    else:
-        rag_result = None
-        active_system_prompt = system_prompt
-        guard_prompt = system_prompt
-        rag_sources = []
-
-    output_guard = OutputGuard(canary=canary, system_prompt=guard_prompt)
     assistant_msg_id = str(uuid.uuid4())
     assistant_client_id = f"{body.client_message_id}:assistant"
 
@@ -348,6 +357,12 @@ async def chat(request: Request, body: ChatRequest):
         start_time = time.monotonic()
         gen_start: float | None = None
         gen_ms: int | None = None
+        ttft_ms: int | None = None
+        queue_wait_ms = 0
+        rag_result: PipelineResult | None = None
+        rag_sources = []
+        active_system_prompt = system_prompt
+        guard_prompt = system_prompt
         accumulated: list[str] = []
         usage_info: UsageInfo | None = None
         final_status = "complete"
@@ -361,23 +376,82 @@ async def chat(request: Request, body: ChatRequest):
             {"conversation_id": conversation_id, "request_id": req_id, "cached": False},
         )
 
-        if rag_result is not None and rag_result.mode == "context" and rag_sources:
-            yield _sse_event(
-                "sources",
-                {
-                    "sources": [
-                        {
-                            "n": s.n,
-                            "doc_id": s.doc_id,
-                            "title": s.title,
-                            "section": s.section,
-                        }
-                        for s in rag_sources
-                    ]
-                },
-            )
-
         try:
+            if gen_ticket.queued:
+                logger.info(
+                    "Generation request queued: estimated_wait_s=%.1f",
+                    gen_ticket.estimated_wait,
+                )
+                yield _sse_event(
+                    "queued",
+                    {"estimated_wait_seconds": round(max(0.1, gen_ticket.estimated_wait), 1)},
+                )
+                queue_wait_ms = await traffic.gen_limiter.wait_for_ticket(gen_ticket)
+
+            if rag_pipeline is not None:
+                if rag_pipeline.can_retrieve:
+                    embed_ticket = await traffic.embed_limiter.acquire_or_queue()
+                    if not embed_ticket.allowed:
+                        logger.warning(
+                            "Query embedding rate-limited (estimated wait %.1fs); falling back to no_context mode",
+                            embed_ticket.estimated_wait,
+                        )
+                        rag_result = rag_pipeline.no_context_result(fallback_reason="embed_rate_limited")
+                    else:
+                        if embed_ticket.queued:
+                            if not gen_ticket.queued:
+                                logger.info(
+                                    "Embedding request queued: estimated_wait_s=%.1f",
+                                    embed_ticket.estimated_wait,
+                                )
+                                yield _sse_event(
+                                    "queued",
+                                    {
+                                        "estimated_wait_seconds": round(
+                                            max(0.1, embed_ticket.estimated_wait), 1
+                                        )
+                                    },
+                                )
+                            try:
+                                queue_wait_ms += await traffic.embed_limiter.wait_for_ticket(embed_ticket)
+                            except LimiterWaitExceeded:
+                                logger.warning(
+                                    "Query embedding queue max wait exceeded; falling back to no_context mode"
+                                )
+                                rag_result = rag_pipeline.no_context_result(
+                                    fallback_reason="embed_rate_limited"
+                                )
+                        if rag_result is None:
+                            rag_result = await asyncio.to_thread(
+                                rag_pipeline.prepare_context, clean_message
+                            )
+                else:
+                    rag_result = rag_pipeline.prepare_context(clean_message)
+
+                if rag_result.embed_calls > 0:
+                    traffic.daily_cap.record_extra_calls(rag_result.embed_calls)
+                active_system_prompt = rag_result.system_prompt
+                guard_prompt = rag_result.guard_system_prompt
+                rag_sources = rag_result.sources
+
+                if rag_result.mode == "context" and rag_sources:
+                    yield _sse_event(
+                        "sources",
+                        {
+                            "sources": [
+                                {
+                                    "n": s.n,
+                                    "doc_id": s.doc_id,
+                                    "title": s.title,
+                                    "section": s.section,
+                                }
+                                for s in rag_sources
+                            ]
+                        },
+                    )
+
+            output_guard = OutputGuard(canary=canary, system_prompt=guard_prompt)
+
             async with traffic.llm_semaphore:
                 gen_start = time.monotonic()
                 async for chunk in provider.stream_chat(active_system_prompt, selected_history):
@@ -388,6 +462,8 @@ async def chat(request: Request, body: ChatRequest):
                         final_status = "partial" if accumulated else "error"
                         break
                     if chunk.delta:
+                        if ttft_ms is None:
+                            ttft_ms = int((time.monotonic() - gen_start) * 1000)
                         candidate_text = "".join(accumulated) + chunk.delta
                         incident = output_guard.check(candidate_text)
                         if incident is not None:
@@ -419,6 +495,16 @@ async def chat(request: Request, body: ChatRequest):
             else:
                 final_status = "error"
             raise
+        except LimiterWaitExceeded:
+            final_status = "error"
+            logger.warning("Global generation queue max wait exceeded")
+            yield _sse_event(
+                "error",
+                {
+                    "code": "rate_limited",
+                    "message": "Our AI assistant is temporarily busy. Please try again in a moment.",
+                },
+            )
         except LLMAuthError:
             final_status = "error"
             logger.error("LLM authentication failed (auth_failed). Check backend/.env.")
@@ -476,12 +562,22 @@ async def chat(request: Request, body: ChatRequest):
                     },
                 )
         finally:
+            await traffic.gen_limiter.cancel(gen_ticket)
             if not saved:
                 saved = True
                 now_mono = time.monotonic()
                 latency_ms = int((now_mono - start_time) * 1000)
                 if gen_start is not None:
                     gen_ms = int((now_mono - gen_start) * 1000)
+                logger.info(
+                    "Chat completed: status=%s mode=%s queue_wait_ms=%d ttft_ms=%s gen_ms=%s latency_ms=%d",
+                    final_status,
+                    rag_result.mode if rag_result else "none",
+                    queue_wait_ms,
+                    ttft_ms,
+                    gen_ms,
+                    latency_ms,
+                )
                 stored_text = redact_pii("".join(accumulated)) if accumulated else ""
                 if not stored_text and final_status == "complete":
                     final_status = "error"
@@ -530,6 +626,8 @@ async def chat(request: Request, body: ChatRequest):
                             ),
                             gen_ms=gen_ms,
                             embed_calls=rag_result.embed_calls if rag_result else 0,
+                            queue_wait_ms=queue_wait_ms,
+                            ttft_ms=ttft_ms,
                         )
                     )
                     db.commit()

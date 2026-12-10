@@ -101,6 +101,9 @@ def create_app(
         rate_limit_per_min=cfg.RATE_LIMIT_PER_MIN,
         global_daily_cap=cfg.GLOBAL_DAILY_REQUEST_CAP,
         max_concurrent_llm_calls=cfg.MAX_CONCURRENT_LLM_CALLS,
+        gemini_rpm=cfg.GEMINI_RPM,
+        gemini_embed_rpm=cfg.GEMINI_EMBED_RPM,
+        gemini_queue_max_wait_seconds=cfg.GEMINI_QUEUE_MAX_WAIT_SECONDS,
         session_factory=session_factory,
     )
 
@@ -111,16 +114,24 @@ def create_app(
         or cfg.RATE_LIMIT_PER_MIN == default_rate_limit
     ):
         logger.info(
-            "Startup traffic config: GLOBAL_DAILY_REQUEST_CAP=%d, RATE_LIMIT_PER_MIN=%d "
+            "Startup traffic config: GLOBAL_DAILY_REQUEST_CAP=%d, RATE_LIMIT_PER_MIN=%d, "
+            "GEMINI_RPM=%d, GEMINI_EMBED_RPM=%d, GEMINI_QUEUE_MAX_WAIT_SECONDS=%g "
             "(reminder: still using default limit(s); adjust in backend/.env as needed)",
             cfg.GLOBAL_DAILY_REQUEST_CAP,
             cfg.RATE_LIMIT_PER_MIN,
+            cfg.GEMINI_RPM,
+            cfg.GEMINI_EMBED_RPM,
+            cfg.GEMINI_QUEUE_MAX_WAIT_SECONDS,
         )
     else:
         logger.info(
-            "Startup traffic config: GLOBAL_DAILY_REQUEST_CAP=%d, RATE_LIMIT_PER_MIN=%d",
+            "Startup traffic config: GLOBAL_DAILY_REQUEST_CAP=%d, RATE_LIMIT_PER_MIN=%d, "
+            "GEMINI_RPM=%d, GEMINI_EMBED_RPM=%d, GEMINI_QUEUE_MAX_WAIT_SECONDS=%g",
             cfg.GLOBAL_DAILY_REQUEST_CAP,
             cfg.RATE_LIMIT_PER_MIN,
+            cfg.GEMINI_RPM,
+            cfg.GEMINI_EMBED_RPM,
+            cfg.GEMINI_QUEUE_MAX_WAIT_SECONDS,
         )
 
     shutdown_event = asyncio.Event()

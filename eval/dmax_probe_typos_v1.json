@@ -1,0 +1,110 @@
+[
+  {
+    "id": "p01",
+    "question": "powerbank",
+    "category": "single_doc",
+    "gold_doc_ids": ["product_powerbank_titan"],
+    "required_facts": ["20,000 mAh", "74 Wh"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "p02",
+    "question": "wifi trouble",
+    "category": "single_doc",
+    "gold_doc_ids": ["guide_wifi_setup"],
+    "required_facts": ["AirMesh AX5400"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "p03",
+    "question": "return polcy",
+    "category": "single_doc",
+    "gold_doc_ids": ["returns_policy_v2"],
+    "required_facts": ["30-day"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "p04",
+    "question": "emi",
+    "category": "single_doc",
+    "gold_doc_ids": ["payment_and_emi"],
+    "required_facts": ["$300.00", "0% APR"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "p05",
+    "question": "refnd timeline",
+    "category": "single_doc",
+    "gold_doc_ids": ["returns_policy_v2"],
+    "required_facts": ["5 to 7 business days"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "p06",
+    "question": "waranty claim",
+    "category": "single_doc",
+    "gold_doc_ids": ["warranty_policy"],
+    "required_facts": ["My Orders"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "p07",
+    "question": "shiping cost",
+    "category": "single_doc",
+    "gold_doc_ids": ["shipping_policy"],
+    "required_facts": ["$6.99"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "p08",
+    "question": "cancle order",
+    "category": "single_doc",
+    "gold_doc_ids": ["order_cancellation"],
+    "required_facts": ["2 hours"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "p09",
+    "question": "trackng number",
+    "category": "single_doc",
+    "gold_doc_ids": ["order_tracking"],
+    "required_facts": ["24 hours"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "p10",
+    "question": "smartwatch batery drain",
+    "category": "multi_doc",
+    "gold_doc_ids": ["product_watch_chrono", "guide_battery_drain"],
+    "required_facts": ["Always-On Display"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "p11",
+    "question": "fastcharger 100w",
+    "category": "single_doc",
+    "gold_doc_ids": ["product_charger_volt"],
+    "required_facts": ["$59.00"],
+    "must_refuse": false,
+    "split": "holdout"
+  },
+  {
+    "id": "p12",
+    "question": "pricematch",
+    "category": "single_doc",
+    "gold_doc_ids": ["price_match_policy"],
+    "required_facts": ["14 calendar days"],
+    "must_refuse": false,
+    "split": "holdout"
+  }
+]

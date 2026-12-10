@@ -83,6 +83,8 @@ class UsageLog(Base):
     search_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     gen_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     embed_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    queue_wait_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ttft_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
 

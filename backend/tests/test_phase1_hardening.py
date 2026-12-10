@@ -418,13 +418,13 @@ def test_startup_logs_traffic_limits_and_default_reminder(tmp_path):
     try:
         # 1. Default limits: logs values and reminder
         cfg_default = make_test_settings(
-            tmp_path / "default_limits.db", RATE_LIMIT_PER_MIN=15, GLOBAL_DAILY_REQUEST_CAP=500
+            tmp_path / "default_limits.db", RATE_LIMIT_PER_MIN=6, GLOBAL_DAILY_REQUEST_CAP=500
         )
         create_app(settings=cfg_default, llm_provider=MockLLMProvider())
         default_msgs = [m for m in captured if "Startup traffic config:" in m]
         assert len(default_msgs) == 1
         assert "GLOBAL_DAILY_REQUEST_CAP=500" in default_msgs[0]
-        assert "RATE_LIMIT_PER_MIN=15" in default_msgs[0]
+        assert "RATE_LIMIT_PER_MIN=6" in default_msgs[0]
         assert "default" in default_msgs[0].lower()
         assert cfg_default.GEMINI_API_KEY not in default_msgs[0]
         assert cfg_default.SESSION_SECRET not in default_msgs[0]

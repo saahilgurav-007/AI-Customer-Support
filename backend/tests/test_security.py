@@ -78,7 +78,10 @@ def test_config_blank_env_values_fall_back_to_defaults(monkeypatch, tmp_path):
     assert cfg.DATABASE_URL.endswith("/data/dmax_support.db")
     assert cfg.ALLOWED_ORIGINS == "http://localhost:3000"
     assert cfg.SESSION_TTL_MINUTES == 60
-    assert cfg.RATE_LIMIT_PER_MIN == 15
+    assert cfg.RATE_LIMIT_PER_MIN == 6
+    assert cfg.GEMINI_RPM == 10
+    assert cfg.GEMINI_EMBED_RPM == 40
+    assert cfg.GEMINI_QUEUE_MAX_WAIT_SECONDS == 20.0
     assert cfg.SESSION_TOKEN_BUDGET == 20000
     assert cfg.GLOBAL_DAILY_REQUEST_CAP == 500
     assert cfg.MAX_CONCURRENT_LLM_CALLS == 3

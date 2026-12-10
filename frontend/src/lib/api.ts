@@ -1,9 +1,13 @@
+import {
+  FRIENDLY_CONNECTION_ERROR,
+  FRIENDLY_RATE_LIMIT_ERROR,
+  parseSseBlock,
+} from "./chatUi";
 import { RateLimitErrorInfo, SourceRef } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
-export const FRIENDLY_CONNECTION_ERROR = "Connection lost. Please try again.";
-export const FRIENDLY_RATE_LIMIT_ERROR = "I'm getting a lot of requests. Please wait a moment.";
+export { FRIENDLY_CONNECTION_ERROR, FRIENDLY_RATE_LIMIT_ERROR };
 
 export interface SessionTokenResult {
   token: string;
@@ -44,6 +48,7 @@ export async function fetchSessionToken(): Promise<SessionTokenResult> {
 
 export interface StreamChatHandlers {
   onMeta?: (data: { conversation_id: string; request_id?: string }) => void;
+  onQueued?: (data: { estimated_wait_seconds: number }) => void;
   onSources?: (data: { sources: SourceRef[] }) => void;
   onDelta: (text: string) => void;
   onDone?: (data: {
@@ -123,27 +128,16 @@ export async function streamChat(
   let receivedErrorEvent = false;
 
   const processBlock = (block: string) => {
-    const lines = block.split(/\r?\n/);
-    let eventName = "message";
-    const dataLines: string[] = [];
-    for (const line of lines) {
-      if (line.startsWith("event:")) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trim());
-      }
-    }
-    if (dataLines.length === 0) return;
-    const rawData = dataLines.join("\n");
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(rawData);
-    } catch {
-      return;
-    }
+    const evt = parseSseBlock(block);
+    if (!evt) return;
+    const { eventName, data: parsed } = evt;
 
     if (eventName === "meta" && handlers.onMeta) {
       handlers.onMeta(parsed as { conversation_id: string; request_id?: string });
+    } else if (eventName === "queued" && handlers.onQueued) {
+      const waitSec =
+        typeof parsed.estimated_wait_seconds === "number" ? parsed.estimated_wait_seconds : 0;
+      handlers.onQueued({ estimated_wait_seconds: waitSec });
     } else if (eventName === "sources" && handlers.onSources) {
       if (Array.isArray(parsed.sources)) {
         handlers.onSources({ sources: parsed.sources as SourceRef[] });

@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from app.llm.base import EmbeddingProvider
 from app.rag.retriever import Retriever
 from app.rag.vector_store import SearchHit, VectorStore, VectorStoreLockError
 from app.security import redact_pii
+
+if TYPE_CHECKING:
+    from app.traffic import AsyncSlidingWindowLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +124,56 @@ class RagPipeline:
             if embedder is not None and vector_store is not None
             else None
         )
+
+    @property
+    def can_retrieve(self) -> bool:
+        """Return True when both embedder and vector store are available."""
+        return self._retriever is not None
+
+    def no_context_result(self, fallback_reason: str | None = None) -> PipelineResult:
+        """Return a standard no-context PipelineResult with zero embedding calls."""
+        return PipelineResult(
+            mode="no_context",
+            top_score=None,
+            sources=[],
+            system_prompt=self._no_context_prompt,
+            guard_system_prompt=self._no_context_prompt,
+            context_block=None,
+            embed_ms=0.0,
+            search_ms=0.0,
+            embed_calls=0,
+            retrieval_chunks=None,
+            fallback_reason=fallback_reason,
+        )
+
+    async def aprepare_context(
+        self,
+        query: str,
+        *,
+        embed_limiter: AsyncSlidingWindowLimiter | None = None,
+    ) -> PipelineResult:
+        """Async RAG preparation honoring embed_limiter with no-context fallback on wait exceeded."""
+        if self._retriever is None:
+            return self.prepare_context(query)
+        if embed_limiter is not None:
+            from app.traffic import LimiterWaitExceeded
+
+            ticket = await embed_limiter.acquire_or_queue()
+            if not ticket.allowed:
+                logger.warning(
+                    "Query embedding rate-limited (estimated wait %.1fs); falling back to no_context mode",
+                    ticket.estimated_wait,
+                )
+                return self.no_context_result(fallback_reason="embed_rate_limited")
+            if ticket.queued:
+                try:
+                    await embed_limiter.wait_for_ticket(ticket)
+                except LimiterWaitExceeded:
+                    logger.warning(
+                        "Query embedding queue max wait exceeded; falling back to no_context mode"
+                    )
+                    return self.no_context_result(fallback_reason="embed_rate_limited")
+        return await asyncio.to_thread(self.prepare_context, query)
 
     def prepare_context(self, query: str) -> PipelineResult:
         """Redact PII, retrieve chunks, select CONTEXT vs NO-CONTEXT mode with graceful fallback."""

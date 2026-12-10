@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { getQueuedStatusText } from "@/lib/chatUi";
 import { ChatMessageItem } from "@/lib/types";
 import { MessageBubble } from "./MessageBubble";
 import { SuggestionChips } from "./SuggestionChips";
@@ -9,6 +10,7 @@ import { TypingIndicator } from "./TypingIndicator";
 interface MessageListProps {
   messages: ChatMessageItem[];
   isStreaming: boolean;
+  queuedWaitSeconds?: number | null;
   onSelectSuggestion: (text: string) => void;
   suggestionsDisabled?: boolean;
 }
@@ -16,6 +18,7 @@ interface MessageListProps {
 export function MessageList({
   messages,
   isStreaming,
+  queuedWaitSeconds = null,
   onSelectSuggestion,
   suggestionsDisabled,
 }: MessageListProps) {
@@ -24,7 +27,7 @@ export function MessageList({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [visibleMessages, isStreaming]);
+  }, [visibleMessages, isStreaming, queuedWaitSeconds]);
 
   const lastMessage = visibleMessages[visibleMessages.length - 1];
   const showTypingIndicator =
@@ -49,7 +52,27 @@ export function MessageList({
 
       {showTypingIndicator && (
         <div className="flex justify-start animate-msg-enter">
-          <TypingIndicator />
+          {queuedWaitSeconds !== null ? (
+            <div
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-[var(--radius-md)] border text-xs"
+              style={{
+                backgroundColor: "var(--surface)",
+                borderColor: "var(--border)",
+                color: "var(--text-muted)",
+              }}
+              role="status"
+              aria-live="polite"
+            >
+              <span
+                className="inline-block w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: "var(--status-warn)" }}
+                aria-hidden="true"
+              />
+              <span>{getQueuedStatusText(queuedWaitSeconds)}</span>
+            </div>
+          ) : (
+            <TypingIndicator />
+          )}
         </div>
       )}
 

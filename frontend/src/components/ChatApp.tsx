@@ -4,11 +4,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   fetchSessionToken,
   FRIENDLY_CONNECTION_ERROR,
-  FRIENDLY_RATE_LIMIT_ERROR,
   RateLimitError,
   SessionExpiredError,
   streamChat,
 } from "@/lib/api";
+import {
+  createRetryClientMessageId,
+  formatRateLimitBanner,
+  resolveSseErrorBanner,
+} from "@/lib/chatUi";
 import { ChatMessageItem, ConnectionStatus } from "@/lib/types";
 import { ChatInput } from "./ChatInput";
 import { Header } from "./Header";
@@ -29,14 +33,23 @@ export function ChatApp() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [queuedWaitSeconds, setQueuedWaitSeconds] = useState<number | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [retryTarget, setRetryTarget] = useState<{
     text: string;
     userMsgId: string;
     assistantMsgId: string;
+    clientMessageId: string;
   } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (bannerError) {
+      errorBannerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [bannerError]);
 
   const initSession = useCallback(async (): Promise<string | null> => {
     setStatus("connecting");
@@ -64,6 +77,7 @@ export function ChatApp() {
     abortRef.current?.abort();
     abortRef.current = null;
     setIsStreaming(false);
+    setQueuedWaitSeconds(null);
     setConversationId(null);
     setMessages([]);
     setBannerError(null);
@@ -71,13 +85,14 @@ export function ChatApp() {
   }, []);
 
   const sendMessage = useCallback(
-    async (text: string) => {
+    async (text: string, previousClientMessageId: string | null = null) => {
       const activeToken = token ?? (await initSession());
       if (!activeToken) return;
 
       setBannerError(null);
       setRetryTarget(null);
-      const clientMessageId = createId();
+      setQueuedWaitSeconds(null);
+      const clientMessageId = createRetryClientMessageId(previousClientMessageId, createId);
       const userMsgId = createId();
       const assistantMsgId = createId();
 
@@ -107,7 +122,11 @@ export function ChatApp() {
                 setConversationId(meta.conversation_id);
               }
             },
+            onQueued: (q) => {
+              setQueuedWaitSeconds(q.estimated_wait_seconds);
+            },
             onSources: (payload) => {
+              setQueuedWaitSeconds(null);
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId ? { ...m, sources: payload.sources } : m
@@ -116,6 +135,7 @@ export function ChatApp() {
             },
             onDelta: (delta) => {
               if (blockedByGuard) return;
+              setQueuedWaitSeconds(null);
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId ? { ...m, content: m.content + delta } : m
@@ -123,6 +143,7 @@ export function ChatApp() {
               );
             },
             onDone: (done) => {
+              setQueuedWaitSeconds(null);
               if (blockedByGuard) {
                 setMessages((prev) =>
                   prev.map((m) =>
@@ -144,11 +165,11 @@ export function ChatApp() {
               );
               if (done.status === "partial" || done.status === "error") {
                 setBannerError(FRIENDLY_CONNECTION_ERROR);
-                setRetryTarget({ text, userMsgId, assistantMsgId });
+                setRetryTarget({ text, userMsgId, assistantMsgId, clientMessageId });
               }
             },
             onErrorEvent: (errEv) => {
-              const isRateLimit = errEv.code === "rate_limit";
+              setQueuedWaitSeconds(null);
               const isOutputBlocked = errEv.code === "output_blocked";
               if (isOutputBlocked) {
                 blockedByGuard = true;
@@ -161,9 +182,7 @@ export function ChatApp() {
                 );
                 return;
               }
-              const friendlyBanner = isRateLimit
-                ? FRIENDLY_RATE_LIMIT_ERROR
-                : FRIENDLY_CONNECTION_ERROR;
+              const friendlyBanner = resolveSseErrorBanner(errEv.code);
               setMessages((prev) =>
                 prev.map((m) => {
                   if (m.id !== assistantMsgId) return m;
@@ -174,7 +193,7 @@ export function ChatApp() {
                 })
               );
               setBannerError(friendlyBanner);
-              setRetryTarget({ text, userMsgId, assistantMsgId });
+              setRetryTarget({ text, userMsgId, assistantMsgId, clientMessageId });
             },
           }
         );
@@ -207,11 +226,11 @@ export function ChatApp() {
             )
           );
           setBannerError(FRIENDLY_CONNECTION_ERROR);
-          setRetryTarget({ text, userMsgId, assistantMsgId });
+          setRetryTarget({ text, userMsgId, assistantMsgId, clientMessageId });
           return;
         }
         if (err instanceof RateLimitError) {
-          setBannerError(FRIENDLY_RATE_LIMIT_ERROR);
+          setBannerError(formatRateLimitBanner(err.retryAfter));
           setMessages((prev) => {
             const target = prev.find((m) => m.id === assistantMsgId);
             if (target && target.content.length > 0) {
@@ -219,7 +238,7 @@ export function ChatApp() {
             }
             return prev.filter((m) => m.id !== assistantMsgId);
           });
-          setRetryTarget({ text, userMsgId, assistantMsgId });
+          setRetryTarget({ text, userMsgId, assistantMsgId, clientMessageId });
         } else {
           setBannerError(FRIENDLY_CONNECTION_ERROR);
           setMessages((prev) =>
@@ -231,10 +250,11 @@ export function ChatApp() {
               return { ...m, content: FRIENDLY_CONNECTION_ERROR, status: "error" };
             })
           );
-          setRetryTarget({ text, userMsgId, assistantMsgId });
+          setRetryTarget({ text, userMsgId, assistantMsgId, clientMessageId });
         }
       } finally {
         setIsStreaming(false);
+        setQueuedWaitSeconds(null);
         if (abortRef.current === controller) {
           abortRef.current = null;
         }
@@ -250,12 +270,12 @@ export function ChatApp() {
       }
       return;
     }
-    const { text, userMsgId, assistantMsgId } = retryTarget;
+    const { text, userMsgId, assistantMsgId, clientMessageId } = retryTarget;
     setRetryTarget(null);
     setMessages((prev) =>
       prev.filter((m) => m.id !== userMsgId && m.id !== assistantMsgId)
     );
-    void sendMessage(text);
+    void sendMessage(text, clientMessageId);
   }, [retryTarget, status, initSession, sendMessage]);
 
   return (
@@ -272,17 +292,26 @@ export function ChatApp() {
         onNewChat={handleNewChat}
       />
 
+      <MessageList
+        messages={messages}
+        isStreaming={isStreaming}
+        queuedWaitSeconds={queuedWaitSeconds}
+        onSelectSuggestion={sendMessage}
+        suggestionsDisabled={status === "connecting" || isStreaming}
+      />
+
       {bannerError && (
         <div
+          ref={errorBannerRef}
           role="alert"
-          className="flex items-center justify-between gap-2 px-3 py-2 text-xs border-b"
+          className="flex items-center justify-between gap-2 px-3 py-2 text-xs border-t shrink-0"
           style={{
             backgroundColor: "var(--error-bg)",
             color: "var(--error-text)",
             borderColor: "var(--border)",
           }}
         >
-          <span>{bannerError}</span>
+          <span className="min-w-0 break-words">{bannerError}</span>
           {(retryTarget !== null || status === "error") && (
             <button
               type="button"
@@ -295,13 +324,6 @@ export function ChatApp() {
           )}
         </div>
       )}
-
-      <MessageList
-        messages={messages}
-        isStreaming={isStreaming}
-        onSelectSuggestion={sendMessage}
-        suggestionsDisabled={status === "connecting" || isStreaming}
-      />
 
       <ChatInput
         appName={APP_NAME}
