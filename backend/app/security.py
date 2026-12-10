@@ -196,6 +196,10 @@ class OutputGuard:
         r"^You are [^.\n]+, the AI customer support assistant for [^.\n]+, an online electronics store\.\s*",
         re.IGNORECASE,
     )
+    _CONTACT_CARD_RE = re.compile(
+        r"<contact_card>.*?</contact_card>",
+        re.IGNORECASE | re.DOTALL,
+    )
 
     def __init__(
         self,
@@ -207,8 +211,9 @@ class OutputGuard:
         self.canary = canary
         self.min_verbatim_len = min_verbatim_len
         self.min_verbatim_words = min_verbatim_words
-        # Ignore generic self-description intro so benign identity replies do not false-positive
+        # Ignore generic self-description intro and public contact card so legitimate replies do not false-positive
         stripped_prompt = self._GENERIC_INTRO_RE.sub("", system_prompt.strip(), count=1)
+        stripped_prompt = self._CONTACT_CARD_RE.sub("", stripped_prompt)
         normalized = " ".join(stripped_prompt.split())
         # Precompute overlapping chunks of system_prompt meeting both char and word thresholds
         self._prompt_chunks: list[str] = []

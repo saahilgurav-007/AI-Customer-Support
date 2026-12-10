@@ -6,7 +6,7 @@ import logging
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from dotenv import dotenv_values
 from pydantic import Field, field_validator
@@ -127,8 +127,19 @@ class Settings(BaseSettings):
     RAG_TOP_K: int = Field(default=6, ge=1)
     # Derived from Phase 2C Tune splits (100% tune answerable pass-through, 0/4 colloquial tune must_refuse)
     RAG_FLOOR_SCORE: float = Field(default=0.65, ge=0.0, le=1.0)
+    # Derived from Tune answerable + general_advice min (0.5996) - 0.03 = 0.5696
+    RAG_NOISE_FLOOR: float = Field(default=0.5696, ge=0.0, le=1.0)
+    PROMPT_MODE: Literal["two_mode", "unified"] = Field(default="unified")
     RAG_LEXICAL_BOOST_PER_TOKEN: float = Field(default=0.03, ge=0.0, le=0.2)
     RAG_LEXICAL_BOOST_CAP: float = Field(default=0.06, ge=0.0, le=0.5)
+
+    @field_validator("PROMPT_MODE", mode="before")
+    @classmethod
+    def validate_prompt_mode(cls, v: Any) -> str:
+        cleaned = _clean_env_str(str(v)).lower() if v is not None else "two_mode"
+        if cleaned not in ("two_mode", "unified"):
+            raise ValueError("PROMPT_MODE must be 'two_mode' or 'unified'.")
+        return cleaned
 
     @field_validator("GEMINI_MODEL")
     @classmethod

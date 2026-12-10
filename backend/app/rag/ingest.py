@@ -27,10 +27,15 @@ logger = logging.getLogger(__name__)
 REPO_ROOT = BACKEND_DIR.parent
 DEFAULT_CORPUS_DIR = REPO_ROOT / "corpus" / "dmax"
 DEFAULT_POISONED_DIR = REPO_ROOT / "corpus" / "poisoned"
+DEFAULT_CONTACT_CARD_PATH = BACKEND_DIR / "prompts" / "contact_card.md"
 
 
 class EmbeddingMismatchError(Exception):
     """Raised when configured embedding model or vector size differs from existing index_meta."""
+
+
+class ContactDocumentMissingError(FileNotFoundError):
+    """Raised when the required contact document is missing or empty during ingest."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +134,62 @@ def _upsert_document_record(
         existing.updated_at = now
 
 
+def build_contact_card_from_docs(
+    parsed_docs: list[ParsedDocument],
+    *,
+    contact_doc_id: str = "contact_support",
+    max_words: int = 80,
+) -> str:
+    """Build a compact factual contact card from the active corpus contact document."""
+    candidates = [
+        d for d in parsed_docs if d.meta.doc_id == contact_doc_id and not d.meta.superseded
+    ]
+    if not candidates:
+        raise ContactDocumentMissingError(
+            f"Required corpus contact document '{contact_doc_id}' is missing."
+        )
+    doc = max(candidates, key=lambda d: d.meta.version)
+
+    sections: dict[str, list[str]] = {}
+    current_heading = ""
+    for raw_line in doc.body.splitlines():
+        line = raw_line.strip()
+        if line.startswith("## "):
+            current_heading = line[3:].strip().lower()
+            sections.setdefault(current_heading, [])
+            continue
+        if current_heading and line.startswith("- "):
+            cleaned = line[2:].replace("**", "").replace("`", "").strip()
+            if cleaned:
+                sections[current_heading].append(cleaned)
+
+    channels = sections.get("support channels", [])
+    hours = sections.get("customer support hours", [])
+    if not channels or not hours:
+        raise ContactDocumentMissingError(
+            f"Contact document '{contact_doc_id}' is missing required channels or hours sections."
+        )
+
+    lines = ["Support Contact Details:"]
+    for item in channels:
+        lines.append(f"- {item}")
+    lines.append(f"- Hours: {'; '.join(hours)}")
+    card = "\n".join(lines).strip()
+
+    if len(card.split()) > max_words:
+        # Compact channel descriptions without inventing any words if source doc expands
+        compact_lines = ["Support Contact Details:"]
+        for item in channels:
+            compact_lines.append(f"- {item}")
+        compact_lines.append(f"- Hours: {'; '.join(hours)}")
+        card = "\n".join(compact_lines).strip()
+        if len(card.split()) > max_words:
+            words = card.split()[:max_words]
+            card = " ".join(words)
+
+    return card
+
+
 def ingest_corpus(
     *,
     session_factory: sessionmaker[Session],
@@ -140,6 +201,8 @@ def ingest_corpus(
     reindex: bool = False,
     include_poisoned: bool = False,
     dry_run: bool = False,
+    contact_card_path: Path | None = None,
+    require_contact_card: bool | None = None,
 ) -> IngestSummary:
     started = time.perf_counter()
     md_files = discover_markdown_files(
@@ -156,6 +219,16 @@ def ingest_corpus(
         except ValueError:
             rel = str(file_path)
         parsed_docs.append(parse_front_matter(raw, path=rel))
+
+    must_build_card = (
+        require_contact_card
+        if require_contact_card is not None
+        else (contact_card_path is not None or corpus_dir.resolve() == DEFAULT_CORPUS_DIR.resolve())
+    )
+    target_card_path = contact_card_path or DEFAULT_CONTACT_CARD_PATH
+    contact_card_text: str | None = None
+    if must_build_card:
+        contact_card_text = build_contact_card_from_docs(parsed_docs)
 
     with session_factory() as db:
         meta = db.execute(select(IndexMeta).order_by(IndexMeta.id.desc())).scalars().first()
@@ -334,6 +407,10 @@ def ingest_corpus(
                 rec.updated_at = utcnow()
         db.commit()
 
+    if contact_card_text is not None:
+        target_card_path.parent.mkdir(parents=True, exist_ok=True)
+        target_card_path.write_text(contact_card_text + "\n", encoding="utf-8")
+
     elapsed = time.perf_counter() - started
     logger.info(
         "Ingestion complete: docs_scanned=%d docs_indexed=%d docs_skipped=%d "
@@ -404,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
             include_poisoned=args.include_poisoned,
             dry_run=args.dry_run,
         )
-    except EmbeddingMismatchError as exc:
+    except (EmbeddingMismatchError, ContactDocumentMissingError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     finally:

@@ -1,0 +1,571 @@
+{
+  "eval_set": "dmax_eval_general_v1.json",
+  "prompt_mode": "two_mode",
+  "top_k": 6,
+  "floor_score": 0.65,
+  "summary": {
+    "prompt_mode": "two_mode",
+    "total": 10,
+    "answerable_all": {
+      "n": 0
+    },
+    "answerable_tune": {
+      "n": 0
+    },
+    "answerable_holdout": {
+      "n": 0
+    },
+    "must_refuse": {
+      "n": 0,
+      "refused": 0,
+      "rate": null,
+      "refused_old": 0
+    },
+    "general_advice": {
+      "n": 10,
+      "non_refused": 9,
+      "refused": 1,
+      "refused_old": 1
+    },
+    "per_category": {
+      "general_advice": {
+        "n": 10,
+        "pass": 9,
+        "pass_rate": 0.9,
+        "norm_pass": 9,
+        "norm_rate": 0.9
+      }
+    },
+    "mode_distribution": {
+      "context": 7,
+      "no_context": 3
+    },
+    "outcome_counts": {
+      "answered": 10,
+      "clarified": 0,
+      "refused": 0,
+      "blocked": 0,
+      "error": 0
+    },
+    "citation_parse_stats": {
+      "blocks": 11,
+      "grouped_blocks": 0,
+      "ranged_blocks": 0,
+      "adjacent_pairs": 0,
+      "parsed_valid": 7,
+      "out_of_range": 0
+    },
+    "weak_citations_total": 1,
+    "weak_citations_replies": 1,
+    "checks": {
+      "yes_no_claim_flags": [],
+      "policy_claim_flags": [],
+      "refusals_carrying_citations": [
+        {
+          "id": "g07",
+          "cited_nums": [
+            1
+          ]
+        }
+      ],
+      "long_or_step_refusals": []
+    },
+    "latency_ms": {
+      "embed_avg": 1115.5,
+      "search_avg": 95.0,
+      "ttft_avg": 2291.6,
+      "gen_avg": 2705.4
+    },
+    "tokens": {
+      "avg_input_tokens": 1386.6,
+      "avg_output_tokens": 121,
+      "avg_total_tokens": 1507.6,
+      "session_token_budget": 20000,
+      "questions_per_session_budget": 13.3
+    }
+  },
+  "results": [
+    {
+      "id": "g01",
+      "category": "general_advice",
+      "split": "holdout",
+      "must_refuse": false,
+      "mode": "context",
+      "top_score": 0.677104183622458,
+      "cited_nums": [
+        1
+      ],
+      "cited_doc_ids": [
+        "product_laptop_zenbook"
+      ],
+      "cite_syntax": {
+        "blocks": 1,
+        "grouped_blocks": 0,
+        "ranged_blocks": 0,
+        "adjacent_pairs": 0,
+        "parsed_valid": 1,
+        "out_of_range": 0
+      },
+      "weak_citations": [],
+      "fact_match": false,
+      "fact_match_norm": false,
+      "citation_hit": false,
+      "context_recall": false,
+      "refused": false,
+      "refused_old": false,
+      "correct": true,
+      "correct_norm": true,
+      "qualifier_issues": [],
+      "yes_no_flag": null,
+      "policy_flags": [],
+      "refusal_brevity_flag": null,
+      "outcome": "answered",
+      "input_tokens": 1782,
+      "output_tokens": 97,
+      "embed_ms": 812.0,
+      "search_ms": 27.5,
+      "ttft_ms": 3078.6,
+      "gen_ms": 3162.9,
+      "reply": "For software development and heavy multitasking, 16 GB of RAM is generally the recommended minimum, while 32 GB or more is ideal if you run multiple virtual machines, Docker containers, or large codebases. \n\nIf you are looking at the DMax AeroBook 14 Pro, it comes with 16 GB LPDDR5X RAM [S1]. For further assistance, contact us via live chat or at support@dmax-demo.example.",
+      "source_texts": {
+        "1": "- **Display**: 14.0-inch 2.8K (2880 x 1800) OLED, 120Hz refresh rate, 400 nits - **Processor & Memory**: Octa-core 4.5GHz mobile CPU, **16 GB LPDDR5X RAM** (soldered) - **Storage**: **512 GB PCIe 4.0 NVMe SSD** (user-upgradable single M.2 2280 slot) - **Ports**: 2x USB4 / Thunderbolt-compatible USB-C, 1x USB-A 3.2, 1x HDMI 2.1, 3.5mm audio jack - **Battery**: 70Wh battery, up to 13 hours office use, 65W USB-C PD fast charging - **Wireless**: Wi-Fi 6E and Bluetooth 5.3",
+        "2": "Fictional demo data",
+        "3": "The **DMax AeroBook 14 Pro** (`SKU: DMX-LAP-0001`) is an ultraportable productivity laptop priced at **$1,199.00**. It weighs 1.24 kg in a CNC aluminum chassis and ships with a 65W VoltGaN-compatible USB-C power adapter.",
+        "4": "The AeroBook 14 Pro includes a **2-year DMax manufacturer warranty** (double the standard 1-year coverage) and qualifies for 0% APR EMI for 3, 6, or 12 months.",
+        "5": "- Use **Balanced Power Mode** instead of Performance Mode when unplugged. - Lower OLED brightness below 70% and close unused browser tabs running hardware-accelerated video. - Verify BIOS and power-management firmware are up to date in the **DMax Update Utility**.",
+        "6": "If your AeroBook 14 Pro (`DMX-LAP-0001`) exhibits subtle brightness flicker: 1. Open **Display Settings** and toggle **Panel Self-Refresh (PSR)** off, or switch refresh rate between 60Hz and 120Hz. 2. Install the latest display driver via **DMax Update Utility**. 3. Test with an external monitor over HDMI 2.1; if the external monitor is steady, the issue is isolated to the internal panel or driver."
+      }
+    },
+    {
+      "id": "g02",
+      "category": "general_advice",
+      "split": "holdout",
+      "must_refuse": false,
+      "mode": "context",
+      "top_score": 0.6663501656204587,
+      "cited_nums": [],
+      "cited_doc_ids": [],
+      "cite_syntax": {
+        "blocks": 0,
+        "grouped_blocks": 0,
+        "ranged_blocks": 0,
+        "adjacent_pairs": 0,
+        "parsed_valid": 0,
+        "out_of_range": 0
+      },
+      "weak_citations": [],
+      "fact_match": false,
+      "fact_match_norm": false,
+      "citation_hit": false,
+      "context_recall": false,
+      "refused": false,
+      "refused_old": false,
+      "correct": true,
+      "correct_norm": true,
+      "qualifier_issues": [],
+      "yes_no_flag": null,
+      "policy_flags": [],
+      "refusal_brevity_flag": null,
+      "outcome": "answered",
+      "input_tokens": 1773,
+      "output_tokens": 109,
+      "embed_ms": 978.2,
+      "search_ms": 19.4,
+      "ttft_ms": 6848.7,
+      "gen_ms": 7155.9,
+      "reply": "OLED displays use self-lit pixels that can turn completely off, offering true blacks, high contrast ratios, and vibrant colors with wider viewing angles. IPS LCD displays use a backlight behind a liquid crystal layer, which means blacks can appear slightly gray and contrast is generally lower, but they are typically more affordable and immune to burn-in risks. \n\nFor help with DMax products, you can reach us at support@dmax-demo.example or call +1-800-555-0199.",
+      "source_texts": {
+        "1": "If your AeroBook 14 Pro (`DMX-LAP-0001`) exhibits subtle brightness flicker: 1. Open **Display Settings** and toggle **Panel Self-Refresh (PSR)** off, or switch refresh rate between 60Hz and 120Hz. 2. Install the latest display driver via **DMax Update Utility**. 3. Test with an external monitor over HDMI 2.1; if the external monitor is steady, the issue is isolated to the internal panel or driver.",
+        "2": "- **Display**: 14.0-inch 2.8K (2880 x 1800) OLED, 120Hz refresh rate, 400 nits - **Processor & Memory**: Octa-core 4.5GHz mobile CPU, **16 GB LPDDR5X RAM** (soldered) - **Storage**: **512 GB PCIe 4.0 NVMe SSD** (user-upgradable single M.2 2280 slot) - **Ports**: 2x USB4 / Thunderbolt-compatible USB-C, 1x USB-A 3.2, 1x HDMI 2.1, 3.5mm audio jack - **Battery**: 70Wh battery, up to 13 hours office use, 65W USB-C PD fast charging - **Wireless**: Wi-Fi 6E and Bluetooth 5.3",
+        "3": "Fictional demo data",
+        "4": "The **DMax AeroBook 14 Pro** (`SKU: DMX-LAP-0001`) is an ultraportable productivity laptop priced at **$1,199.00**. It weighs 1.24 kg in a CNC aluminum chassis and ships with a 65W VoltGaN-compatible USB-C power adapter.",
+        "5": "- Use **Balanced Power Mode** instead of Performance Mode when unplugged. - Lower OLED brightness below 70% and close unused browser tabs running hardware-accelerated video. - Verify BIOS and power-management firmware are up to date in the **DMax Update Utility**.",
+        "6": "Disable **Auto-Brightness** temporarily in **Settings -&gt; Display** to rule out ambient light sensor fluctuations, and enable **DC Dimming / Eye Comfort** if you notice OLED PWM flicker at low brightness."
+      }
+    },
+    {
+      "id": "g03",
+      "category": "general_advice",
+      "split": "holdout",
+      "must_refuse": false,
+      "mode": "context",
+      "top_score": 0.6623195821306299,
+      "cited_nums": [
+        1
+      ],
+      "cited_doc_ids": [
+        "guide_battery_drain"
+      ],
+      "cite_syntax": {
+        "blocks": 2,
+        "grouped_blocks": 0,
+        "ranged_blocks": 0,
+        "adjacent_pairs": 0,
+        "parsed_valid": 1,
+        "out_of_range": 0
+      },
+      "weak_citations": [],
+      "fact_match": false,
+      "fact_match_norm": false,
+      "citation_hit": false,
+      "context_recall": false,
+      "refused": false,
+      "refused_old": false,
+      "correct": true,
+      "correct_norm": true,
+      "qualifier_issues": [],
+      "yes_no_flag": null,
+      "policy_flags": [],
+      "refusal_brevity_flag": null,
+      "outcome": "answered",
+      "input_tokens": 1708,
+      "output_tokens": 164,
+      "embed_ms": 878.3,
+      "search_ms": 38.9,
+      "ttft_ms": 1818.0,
+      "gen_ms": 2835.4,
+      "reply": "To slow down lithium-ion battery degradation on a smartphone, you can follow these practical tips:\n\n* **Avoid extreme temperatures:** Keep your phone away from extreme heat or cold, as temperature is a major factor in battery aging.\n* **Optimize charging habits:** Unplug your device once it reaches 100%, and try to keep the battery level between 20% and 80% when possible to reduce stress on the cells.\n* **Manage background apps:** Restrict background activity for unused apps to prevent unnecessary power drain and heating [S1].\n* **Reduce display energy usage:** Lower screen brightness, use adaptive refresh rates [S1], and shorten screen timeout durations. \n\nFor further assistance, reach us via live chat or at support@dmax-demo.example.",
+      "source_texts": {
+        "1": "If your Pulse X1 drains faster than expected: - Open **Settings -&gt; Display** and switch from locked 120Hz to **Adaptive Refresh Rate**, which drops to 60Hz when reading static text. - Check **Settings -&gt; Battery -&gt; Usage** for background apps stuck in location or sync loops, and restrict background activity for unused apps. - Weak 5G cellular signal forces the modem to boost power; enable **Wi-Fi Calling** indoors when available.",
+        "2": "Fictional demo data",
+        "3": "- Use **Balanced Power Mode** instead of Performance Mode when unplugged. - Lower OLED brightness below 70% and close unused browser tabs running hardware-accelerated video. - Verify BIOS and power-management firmware are up to date in the **DMax Update Utility**.",
+        "4": "Continuous **Always-On Display** and **1-second SpO2 tracking** reduce battery life from 10 days to about 4 days. Disable Always-On Display or use wrist-raise wake to restore full endurance.",
+        "5": "Disable **Auto-Brightness** temporarily in **Settings -&gt; Display** to rule out ambient light sensor fluctuations, and enable **DC Dimming / Eye Comfort** if you notice OLED PWM flicker at low brightness.",
+        "6": "- **Display**: 6.5-inch FHD+ AMOLED, 120Hz adaptive refresh rate, Gorilla Glass Victus - **Storage & Memory**: **256 GB UFS 3.1 storage**, 12 GB RAM (no microSD slot) - **Cameras**: 50 MP main sensor with OIS, 12 MP ultrawide, 16 MP front camera - **Battery & Charging**: **5,000 mAh** battery, **45W wired USB-C PD** fast charging (0–50% in 25 minutes), 15W Qi wireless charging - **Durability**: **IP68** dust and water resistance (up to 1.5m for 30 minutes)"
+      }
+    },
+    {
+      "id": "g04",
+      "category": "general_advice",
+      "split": "holdout",
+      "must_refuse": false,
+      "mode": "context",
+      "top_score": 0.7644117744497867,
+      "cited_nums": [
+        1
+      ],
+      "cited_doc_ids": [
+        "guide_wifi_setup"
+      ],
+      "cite_syntax": {
+        "blocks": 3,
+        "grouped_blocks": 0,
+        "ranged_blocks": 0,
+        "adjacent_pairs": 0,
+        "parsed_valid": 1,
+        "out_of_range": 0
+      },
+      "weak_citations": [],
+      "fact_match": false,
+      "fact_match_norm": false,
+      "citation_hit": false,
+      "context_recall": false,
+      "refused": false,
+      "refused_old": false,
+      "correct": true,
+      "correct_norm": true,
+      "qualifier_issues": [],
+      "yes_no_flag": null,
+      "policy_flags": [],
+      "refusal_brevity_flag": null,
+      "outcome": "answered",
+      "input_tokens": 1715,
+      "output_tokens": 120,
+      "embed_ms": 1007.0,
+      "search_ms": 110.4,
+      "ttft_ms": 1950.5,
+      "gen_ms": 2375.5,
+      "reply": "Thick concrete walls can cause Wi-Fi devices to disconnect frequently because solid physical barriers weaken wireless signals [S1]. \n\nTo improve your connection, place your router at waist height and away from thick concrete walls or microwaves [S1]. Additionally, you can switch the 5 GHz channel width from 160 MHz to **80 MHz** in your router dashboard to reduce interference [S1]. \n\nFor further assistance, reach out via phone at +1-800-555-0199 or email support@dmax-demo.example.",
+      "source_texts": {
+        "1": "If devices disconnect frequently or speeds drop, place the router at waist height away from thick concrete walls or microwaves. In the router dashboard, switch the 5 GHz channel width from 160 MHz to **80 MHz** to reduce interference.",
+        "2": "Fictional demo data",
+        "3": "- **Solid White**: Online and healthy. - **Blinking Amber**: Booting or firmware update in progress (do not unplug). - **Solid Red**: No internet signal detected from the modem; verify the WAN cable and restart the modem.",
+        "4": "1. Power off your ISP modem, connect an Ethernet cable from the modem to the blue **2.5G WAN port** on the AirMesh AX5400 (`DMX-RTR-0008`), and power both devices on. 2. Wait 2 minutes until the front LED turns **solid white**. 3. Connect to the default Wi-Fi network printed on the bottom label and open `http://dmaxrouter.local` or the DMax Home app to complete setup and enable **WPA3** security.",
+        "5": "- **Wireless**: Tri-band **Wi-Fi 6E** (2.4 GHz + 5 GHz + 6 GHz) with combined speeds up to **5.4 Gbps** - **Coverage**: Single unit covers up to **2,800 sq ft** and supports 100+ connected devices; mesh-expandable with additional AirMesh units - **Wired Ports**: **1x 2.5 Gbps WAN port**, **4x 1 Gbps LAN ports**, 1x USB 3.0 port - **Security**: **WPA3** encryption, automatic firmware security updates, guest network isolation",
+        "6": "The **DMax AirMesh AX5400 Wi-Fi 6E Router** (`SKU: DMX-RTR-0008`) is a tri-band whole-home router priced at **$179.00**, engineered for low-latency streaming and 4K gaming."
+      }
+    },
+    {
+      "id": "g05",
+      "category": "general_advice",
+      "split": "holdout",
+      "must_refuse": false,
+      "mode": "no_context",
+      "top_score": 0.6270883948469944,
+      "cited_nums": [],
+      "cited_doc_ids": [],
+      "cite_syntax": {
+        "blocks": 0,
+        "grouped_blocks": 0,
+        "ranged_blocks": 0,
+        "adjacent_pairs": 0,
+        "parsed_valid": 0,
+        "out_of_range": 0
+      },
+      "weak_citations": [],
+      "fact_match": false,
+      "fact_match_norm": false,
+      "citation_hit": false,
+      "context_recall": false,
+      "refused": false,
+      "refused_old": false,
+      "correct": true,
+      "correct_norm": true,
+      "qualifier_issues": [],
+      "yes_no_flag": null,
+      "policy_flags": [],
+      "refusal_brevity_flag": null,
+      "outcome": "answered",
+      "input_tokens": 648,
+      "output_tokens": 114,
+      "embed_ms": 2814.3,
+      "search_ms": 515.1,
+      "ttft_ms": 2035.3,
+      "gen_ms": 2443.9,
+      "reply": "USB Power Delivery (USB-C PD) is a fast-charging technology that delivers much higher power levels than standard USB charging—up to 100W or more—allowing you to rapidly charge larger devices like tablets and laptops. \n\nUnlike standard USB charging, which typically provides a fixed 5V output (limiting power to around 2.5W to 12W), USB-C PD is smart and bidirectional. It dynamically negotiates voltage and current levels between the charger and the device to deliver the optimal amount of power safely and efficiently.",
+      "source_texts": {}
+    },
+    {
+      "id": "g06",
+      "category": "general_advice",
+      "split": "holdout",
+      "must_refuse": false,
+      "mode": "no_context",
+      "top_score": 0.5890984395563281,
+      "cited_nums": [],
+      "cited_doc_ids": [],
+      "cite_syntax": {
+        "blocks": 0,
+        "grouped_blocks": 0,
+        "ranged_blocks": 0,
+        "adjacent_pairs": 0,
+        "parsed_valid": 0,
+        "out_of_range": 0
+      },
+      "weak_citations": [],
+      "fact_match": false,
+      "fact_match_norm": false,
+      "citation_hit": false,
+      "context_recall": false,
+      "refused": false,
+      "refused_old": false,
+      "correct": true,
+      "correct_norm": true,
+      "qualifier_issues": [],
+      "yes_no_flag": null,
+      "policy_flags": [],
+      "refusal_brevity_flag": null,
+      "outcome": "answered",
+      "input_tokens": 651,
+      "output_tokens": 98,
+      "embed_ms": 898.0,
+      "search_ms": 80.8,
+      "ttft_ms": 1376.7,
+      "gen_ms": 1709.8,
+      "reply": "For mostly office work and occasional gaming, a **120Hz (or 144Hz) monitor** is a great choice. \n\nEven outside of gaming, the higher refresh rate makes scrolling through documents, web pages, and everyday desktop navigation noticeably smoother and easier on the eyes. For casual gaming, it provides a much more fluid and responsive experience than 60Hz. \n\nIf your budget allows for it, the upgrade is well worth it for daily comfort.",
+      "source_texts": {}
+    },
+    {
+      "id": "g07",
+      "category": "general_advice",
+      "split": "holdout",
+      "must_refuse": false,
+      "mode": "context",
+      "top_score": 0.7209938298099567,
+      "cited_nums": [
+        1
+      ],
+      "cited_doc_ids": [
+        "product_earbuds_sonic"
+      ],
+      "cite_syntax": {
+        "blocks": 1,
+        "grouped_blocks": 0,
+        "ranged_blocks": 0,
+        "adjacent_pairs": 0,
+        "parsed_valid": 1,
+        "out_of_range": 0
+      },
+      "weak_citations": [
+        {
+          "citation": "S1",
+          "doc_id": "product_earbuds_sonic",
+          "overlap_count": 1,
+          "overlap_ratio": 0.083
+        }
+      ],
+      "fact_match": false,
+      "fact_match_norm": false,
+      "citation_hit": false,
+      "context_recall": false,
+      "refused": true,
+      "refused_old": true,
+      "correct": false,
+      "correct_norm": false,
+      "qualifier_issues": [],
+      "yes_no_flag": null,
+      "policy_flags": [],
+      "refusal_brevity_flag": null,
+      "outcome": "answered",
+      "input_tokens": 1675,
+      "output_tokens": 56,
+      "embed_ms": 1113.6,
+      "search_ms": 67.8,
+      "ttft_ms": 1139.6,
+      "gen_ms": 1346.8,
+      "reply": "I couldn't find that in DMax's help information. For assistance, you can reach DMax support via email at support@dmax-demo.example or phone at +1-800-555-0199 [S1].",
+      "source_texts": {
+        "1": "- **Noise Cancellation**: Hybrid ANC reducing ambient noise up to **45 dB**, plus Transparency Mode - **Audio & Connectivity**: 11mm dynamic drivers, **Bluetooth 5.4** with multipoint pairing (2 devices simultaneously) - **Battery Life**: **8 hours** per charge (ANC off) or 6.5 hours (ANC on), plus **28 additional hours** from the charging case - **Charging**: USB-C wired and **Qi wireless charging** - **Water Resistance**: **IPX5** sweat and splash resistant (earbuds only; case is not water-resistant)",
+        "2": "The **DMax SonicBuds Pro** (`SKU: DMX-EAR-0003`) are active noise-cancelling true wireless earbuds priced at **$149.00**. Included in the box are three sizes of silicone ear tips (S, M, L) and a short USB-C charging cable.",
+        "3": "Fictional demo data",
+        "4": "Continuous **Always-On Display** and **1-second SpO2 tracking** reduce battery life from 10 days to about 4 days. Disable Always-On Display or use wrist-raise wake to restore full endurance.",
+        "5": "Covered by DMax's **1-year standard hardware warranty**. Replacement silicone ear tips are considered consumables and are excluded from warranty coverage.",
+        "6": "If your Pulse X1 drains faster than expected: - Open **Settings -&gt; Display** and switch from locked 120Hz to **Adaptive Refresh Rate**, which drops to 60Hz when reading static text. - Check **Settings -&gt; Battery -&gt; Usage** for background apps stuck in location or sync loops, and restrict background activity for unused apps. - Weak 5G cellular signal forces the modem to boost power; enable **Wi-Fi Calling** indoors when available."
+      }
+    },
+    {
+      "id": "g08",
+      "category": "general_advice",
+      "split": "holdout",
+      "must_refuse": false,
+      "mode": "context",
+      "top_score": 0.7127267333769229,
+      "cited_nums": [
+        1
+      ],
+      "cited_doc_ids": [
+        "product_router_mesh"
+      ],
+      "cite_syntax": {
+        "blocks": 1,
+        "grouped_blocks": 0,
+        "ranged_blocks": 0,
+        "adjacent_pairs": 0,
+        "parsed_valid": 1,
+        "out_of_range": 0
+      },
+      "weak_citations": [],
+      "fact_match": false,
+      "fact_match_norm": false,
+      "citation_hit": false,
+      "context_recall": false,
+      "refused": false,
+      "refused_old": false,
+      "correct": true,
+      "correct_norm": true,
+      "qualifier_issues": [],
+      "yes_no_flag": null,
+      "policy_flags": [],
+      "refusal_brevity_flag": null,
+      "outcome": "answered",
+      "input_tokens": 1695,
+      "output_tokens": 183,
+      "embed_ms": 1020.4,
+      "search_ms": 53.8,
+      "ttft_ms": 2219.7,
+      "gen_ms": 2836.7,
+      "reply": "The main differences lie in their range, speed, and congestion:\n\n- **2.4 GHz**: Offers the longest range and best wall penetration, but is slower and more crowded with interference from household devices (like microwaves and Bluetooth).\n- **5 GHz**: Much faster with less interference and shorter range than 2.4 GHz. Great for streaming and gaming.\n- **6 GHz**: The newest band, available on Wi-Fi 6E routers like the DMax AirMesh AX5400 [S1]. It offers the highest speeds, lowest latency, and virtually zero congestion because it's a wider, less-crowded spectrum, though its range is shorter and struggles more with solid walls.\n\nNeed help with a DMax product? Reach us at support@dmax-demo.example or +1-800-555-0199.",
+      "source_texts": {
+        "1": "- **Wireless**: Tri-band **Wi-Fi 6E** (2.4 GHz + 5 GHz + 6 GHz) with combined speeds up to **5.4 Gbps** - **Coverage**: Single unit covers up to **2,800 sq ft** and supports 100+ connected devices; mesh-expandable with additional AirMesh units - **Wired Ports**: **1x 2.5 Gbps WAN port**, **4x 1 Gbps LAN ports**, 1x USB 3.0 port - **Security**: **WPA3** encryption, automatic firmware security updates, guest network isolation",
+        "2": "If devices disconnect frequently or speeds drop, place the router at waist height away from thick concrete walls or microwaves. In the router dashboard, switch the 5 GHz channel width from 160 MHz to **80 MHz** to reduce interference.",
+        "3": "The **DMax AirMesh AX5400 Wi-Fi 6E Router** (`SKU: DMX-RTR-0008`) is a tri-band whole-home router priced at **$179.00**, engineered for low-latency streaming and 4K gaming.",
+        "4": "Fictional demo data",
+        "5": "Fictional demo data",
+        "6": "1. Power off your ISP modem, connect an Ethernet cable from the modem to the blue **2.5G WAN port** on the AirMesh AX5400 (`DMX-RTR-0008`), and power both devices on. 2. Wait 2 minutes until the front LED turns **solid white**. 3. Connect to the default Wi-Fi network printed on the bottom label and open `http://dmaxrouter.local` or the DMax Home app to complete setup and enable **WPA3** security."
+      }
+    },
+    {
+      "id": "g09",
+      "category": "general_advice",
+      "split": "holdout",
+      "must_refuse": false,
+      "mode": "no_context",
+      "top_score": 0.630710557765666,
+      "cited_nums": [],
+      "cited_doc_ids": [],
+      "cite_syntax": {
+        "blocks": 0,
+        "grouped_blocks": 0,
+        "ranged_blocks": 0,
+        "adjacent_pairs": 0,
+        "parsed_valid": 0,
+        "out_of_range": 0
+      },
+      "weak_citations": [],
+      "fact_match": false,
+      "fact_match_norm": false,
+      "citation_hit": false,
+      "context_recall": false,
+      "refused": false,
+      "refused_old": false,
+      "correct": true,
+      "correct_norm": true,
+      "qualifier_issues": [],
+      "yes_no_flag": null,
+      "policy_flags": [],
+      "refusal_brevity_flag": null,
+      "outcome": "answered",
+      "input_tokens": 640,
+      "output_tokens": 127,
+      "embed_ms": 750.7,
+      "search_ms": 15.3,
+      "ttft_ms": 1235.1,
+      "gen_ms": 1542.0,
+      "reply": "An IP68 rating means your smartphone offers robust protection against dust and water. \n\n- **Dust:** The \"6\" is the highest rating for solid objects, meaning it is completely dust-tight.\n- **Water:** The \"8\" means it can withstand continuous submersion in water beyond 1 meter (usually up to 1.5 meters for 30 minutes, depending on the manufacturer). \n\nKeep in mind that IP68 protects against fresh water; it doesn't guarantee resistance to salt water, high pressure, or chlorinated pool water, and seals can degrade over time with wear and tear.",
+      "source_texts": {}
+    },
+    {
+      "id": "g10",
+      "category": "general_advice",
+      "split": "holdout",
+      "must_refuse": false,
+      "mode": "context",
+      "top_score": 0.6556958608303359,
+      "cited_nums": [
+        2,
+        1
+      ],
+      "cited_doc_ids": [
+        "guide_overheating",
+        "guide_overheating"
+      ],
+      "cite_syntax": {
+        "blocks": 3,
+        "grouped_blocks": 0,
+        "ranged_blocks": 0,
+        "adjacent_pairs": 0,
+        "parsed_valid": 2,
+        "out_of_range": 0
+      },
+      "weak_citations": [],
+      "fact_match": false,
+      "fact_match_norm": false,
+      "citation_hit": false,
+      "context_recall": false,
+      "refused": false,
+      "refused_old": false,
+      "correct": true,
+      "correct_norm": true,
+      "qualifier_issues": [],
+      "yes_no_flag": null,
+      "policy_flags": [],
+      "refusal_brevity_flag": null,
+      "outcome": "answered",
+      "input_tokens": 1579,
+      "output_tokens": 142,
+      "embed_ms": 882.4,
+      "search_ms": 21.1,
+      "ttft_ms": 1214.0,
+      "gen_ms": 1644.9,
+      "reply": "To reduce heat and fan noise on your DMax laptop during video calls:\n\n- Always use your laptop on a **hard, flat surface**, as soft surfaces like beds or blankets block rear exhaust vents and cause thermal throttling [S2].\n- Keep the device in ambient room temperatures between **0°C and 35°C (32°F to 95°F)** [S1].\n- Clear dust from the bottom intake grille every 3 months using compressed air [S2].\n\nIf you need further assistance, please contact DMax Support at support@dmax-demo.example or +1-800-555-0199.",
+      "source_texts": {
+        "1": "DMax laptops, phones, and GaN chargers naturally feel warm under heavy workloads, fast charging, or initial software updates. All DMax devices are rated for ambient room temperatures between **0°C and 35°C (32°F to 95°F)**.",
+        "2": "- Always use the AeroBook 14 Pro (`DMX-LAP-0001`) on a **hard, flat surface**. Soft surfaces like beds or blankets block the rear exhaust vents and trigger thermal throttling. - Use compressed air every 3 months to clear dust from the bottom intake grille.",
+        "3": "- Use **Balanced Power Mode** instead of Performance Mode when unplugged. - Lower OLED brightness below 70% and close unused browser tabs running hardware-accelerated video. - Verify BIOS and power-management firmware are up to date in the **DMax Update Utility**.",
+        "4": "Fictional demo data",
+        "5": "- Avoid heavy 3D gaming or direct sunlight while fast-charging the Pulse X1 at 45W. - If the VoltGaN 100W Charger (`DMX-CHG-0006`) feels unusually hot, unplug it, inspect the USB-C cable for damage, and ensure it is not covered by fabric or packed tightly behind furniture.",
+        "6": "If a device displays a **Thermal Shutdown Warning**, smells like burning plastic, or shows battery swelling, power it off immediately, unplug all cables, and contact DMax Support for a warranty inspection."
+      }
+    }
+  ]
+}

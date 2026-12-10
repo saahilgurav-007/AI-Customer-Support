@@ -18,6 +18,7 @@ from app.prompts import load_system_prompt
 from app.rag.pipeline import RagPipeline
 from app.rag.vector_store import LocalQdrantVectorStore, VectorStoreLockError
 from app.security import generate_canary, wrap_user_message
+from app.tools.embed_cache import CachedEmbeddingProvider
 from app.tools.eval_e2e import check_refusal, check_refusal_legacy
 
 REPO_ROOT = BACKEND_DIR.parent
@@ -46,22 +47,32 @@ async def _ask(provider: GeminiProvider, sys_prompt: str, query: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run general-advice eval through real RagPipeline.")
     parser.add_argument("--set", dest="eval_set", required=True, help="Path to general eval JSON.")
-    parser.add_argument("--delay", type=float, default=2.5, help="Delay between questions in seconds.")
+    parser.add_argument("--prompt-mode", choices=["two_mode", "unified"], default=None, help="Prompt mode override.")
+    parser.add_argument("--delay", type=float, default=7.5, help="Delay between questions in seconds.")
     parser.add_argument("--stop-on-429", action="store_true", help="Stop immediately on first upstream 429.")
     parser.add_argument("--yes", action="store_true", help="Confirm live API calls.")
     args = parser.parse_args(argv)
 
     setup_logging()
+    settings = Settings()
+    prompt_mode = args.prompt_mode or settings.PROMPT_MODE
     eval_path = _resolve_path(args.eval_set)
     items = json.loads(eval_path.read_text(encoding="utf-8"))
-    print(f"General eval set: {eval_path} ({len(items)} questions)")
-    print(f"Estimated API calls: {len(items)} embeddings + {len(items)} generations = {len(items) * 2} total")
+    raw_emb = GeminiEmbeddingProvider(
+        api_key=settings.GEMINI_API_KEY,
+        model=settings.GEMINI_EMBED_MODEL,
+        output_dimensionality=settings.GEMINI_EMBED_DIM,
+        max_retries=0 if args.stop_on_429 else 5,
+    )
+    emb = CachedEmbeddingProvider(raw_emb, dim=settings.GEMINI_EMBED_DIM)
+    uncached_emb = emb.count_uncached([it["question"] for it in items])
+    print(f"General eval set: {eval_path} ({len(items)} questions, prompt_mode={prompt_mode})")
+    print(f"Estimated live API calls: {uncached_emb} uncached embeddings + {len(items)} generations = {uncached_emb + len(items)} total")
 
     if not (args.yes or os.environ.get("RUN_LIVE", "").strip() == "1"):
         print("Aborted: pass --yes or set RUN_LIVE=1.")
         return 2
 
-    settings = Settings()
     try:
         vs = LocalQdrantVectorStore(path=settings.QDRANT_PATH, collection_name=settings.QDRANT_COLLECTION)
     except VectorStoreLockError as exc:
@@ -70,14 +81,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         canary = generate_canary()
-        no_ctx = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v3.md")
+        no_ctx = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v5_nocontext.md")
         ctx = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v5.md")
-        emb = GeminiEmbeddingProvider(
-            api_key=settings.GEMINI_API_KEY,
-            model=settings.GEMINI_EMBED_MODEL,
-            output_dimensionality=settings.GEMINI_EMBED_DIM,
-            max_retries=0 if args.stop_on_429 else 5,
-        )
+        unified = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v6.md")
         llm = GeminiProvider(
             api_key=settings.GEMINI_API_KEY,
             model=settings.GEMINI_MODEL,
@@ -92,6 +98,9 @@ def main(argv: list[str] | None = None) -> int:
             floor_score=settings.RAG_FLOOR_SCORE,
             lexical_boost_per_token=settings.RAG_LEXICAL_BOOST_PER_TOKEN,
             lexical_boost_cap=settings.RAG_LEXICAL_BOOST_CAP,
+            prompt_mode=prompt_mode,
+            unified_system_prompt=unified,
+            noise_floor_score=settings.RAG_NOISE_FLOOR,
         )
 
         refusal_count = 0

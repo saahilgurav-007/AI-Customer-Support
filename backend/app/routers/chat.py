@@ -25,6 +25,7 @@ from app.llm.base import (
 )
 from app.logging_config import request_id_var
 from app.models import Conversation, Message, SessionRecord, UsageLog
+from app.outcomes import classify_outcome
 from app.rag.pipeline import PipelineResult, RagPipeline, validate_citations
 from app.security import (
     OutputGuard,
@@ -140,6 +141,7 @@ async def chat(request: Request, body: ChatRequest):
                     session_id=session_id,
                     status="rate_limited",
                     flagged=False,
+                    outcome="error",
                 )
             )
             db.commit()
@@ -157,6 +159,7 @@ async def chat(request: Request, body: ChatRequest):
                     session_id=session_id,
                     status="rate_limited",
                     flagged=False,
+                    outcome="error",
                 )
             )
             db.commit()
@@ -225,6 +228,7 @@ async def chat(request: Request, body: ChatRequest):
                     session_id=session_id,
                     status="budget_exceeded",
                     flagged=False,
+                    outcome="error",
                 )
             )
             db.commit()
@@ -242,6 +246,7 @@ async def chat(request: Request, body: ChatRequest):
                     session_id=session_id,
                     status="daily_cap",
                     flagged=False,
+                    outcome="error",
                 )
             )
             db.commit()
@@ -260,6 +265,7 @@ async def chat(request: Request, body: ChatRequest):
                     session_id=session_id,
                     status="rate_limited",
                     flagged=False,
+                    outcome="error",
                 )
             )
             db.commit()
@@ -333,8 +339,9 @@ async def chat(request: Request, body: ChatRequest):
                 selected_history.pop(0)
             selected_history.append(ChatMessage(role="user", content=wrap_user_message(clean_message)))
 
+            user_msg_id = str(uuid.uuid4())
             user_msg = Message(
-                id=str(uuid.uuid4()),
+                id=user_msg_id,
                 conversation_id=conversation_id,
                 client_message_id=body.client_message_id,
                 role="user",
@@ -369,6 +376,8 @@ async def chat(request: Request, body: ChatRequest):
         saved = False
         client_disconnected = False
         guard_triggered = False
+        safety_blocked = False
+        cited_nums: list[int] = []
         shutdown_event: asyncio.Event | None = getattr(request.app.state, "shutdown_event", None)
 
         yield _sse_event(
@@ -527,6 +536,7 @@ async def chat(request: Request, body: ChatRequest):
             )
         except LLMSafetyBlockedError as exc:
             logger.warning("LLM safety/empty response: %s", exc.reason)
+            safety_blocked = True
             fallback = (
                 f"I'm sorry, I couldn't generate a response for that request. "
                 f"Please try rephrasing or contact {settings.COMPANY_NAME} support for help."
@@ -578,9 +588,23 @@ async def chat(request: Request, body: ChatRequest):
                     gen_ms,
                     latency_ms,
                 )
-                stored_text = redact_pii("".join(accumulated)) if accumulated else ""
+                raw_reply = "".join(accumulated) if accumulated else ""
+                stored_text = redact_pii(raw_reply) if raw_reply else ""
                 if not stored_text and final_status == "complete":
                     final_status = "error"
+
+                cited_nums = (
+                    validate_citations(raw_reply, rag_sources)
+                    if rag_result is not None and rag_result.mode == "context" and not guard_triggered
+                    else []
+                )
+                outcome = classify_outcome(
+                    reply_text=stored_text,
+                    cited_count=len(cited_nums),
+                    status=final_status,
+                    guard_triggered=guard_triggered,
+                    safety_blocked=safety_blocked,
+                )
 
                 in_tok = usage_info.input_tokens if usage_info else None
                 out_tok = usage_info.output_tokens if usage_info else None
@@ -628,18 +652,14 @@ async def chat(request: Request, body: ChatRequest):
                             embed_calls=rag_result.embed_calls if rag_result else 0,
                             queue_wait_ms=queue_wait_ms,
                             ttft_ms=ttft_ms,
+                            outcome=outcome,
+                            user_message_id=user_msg_id,
                         )
                     )
                     db.commit()
 
         if client_disconnected:
             return
-
-        cited_nums = (
-            validate_citations("".join(accumulated), rag_sources)
-            if rag_result is not None and rag_result.mode == "context" and not guard_triggered
-            else []
-        )
 
         yield _sse_event(
             "done",

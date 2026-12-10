@@ -1,4 +1,4 @@
-"""CLI tool: python -m app.tools.stats — prints today's usage_log summary."""
+"""CLI tool: python -m app.tools.stats — prints today's usage_log summary, outcomes, and deflected keywords."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from sqlalchemy import select
 
 from app.config import get_database_url
 from app.db import create_db_engine, create_session_factory
-from app.models import UsageLog
+from app.models import Message, UsageLog
+from app.outcomes import extract_deflected_keywords
 
 
 def main() -> int:
@@ -26,6 +27,23 @@ def main() -> int:
             .scalars()
             .all()
         )
+        deflected_msg_ids = [
+            r.user_message_id
+            for r in rows
+            if r.outcome == "refused" and r.user_message_id
+        ]
+        deflected_texts: list[str] = []
+        if deflected_msg_ids:
+            deflected_texts = list(
+                db.execute(
+                    select(Message.content).where(
+                        Message.id.in_(deflected_msg_ids),
+                        Message.role == "user",
+                    )
+                )
+                .scalars()
+                .all()
+            )
 
     total_requests = len(rows)
     total_input_tokens = sum(r.input_tokens or 0 for r in rows)
@@ -47,6 +65,12 @@ def main() -> int:
         if r.mode == "no_context" and r.retrieval_top_score is None
     )
 
+    outcome_counts = {
+        k: sum(1 for r in rows if r.outcome == k)
+        for k in ("answered", "clarified", "refused", "blocked", "error")
+    }
+    top_keywords = extract_deflected_keywords(deflected_texts, top_n=10)
+
     print("=== DMax Assistant Daily Usage Stats (UTC Today) ===")
     print(f"Requests:        {total_requests}")
     print(f"Input tokens:    {total_input_tokens}")
@@ -61,6 +85,16 @@ def main() -> int:
     print(f"Embedding calls: {total_embed_calls}")
     print(f"Avg top score:   {avg_top_score:.4f}")
     print(f"Embed fallbacks: {embed_fallbacks}")
+    print(
+        "Outcomes:        "
+        + " ".join(f"{k}={outcome_counts[k]}" for k in ("answered", "clarified", "refused", "blocked", "error"))
+    )
+    print("Top deflected keywords:")
+    if top_keywords:
+        for idx, (kw, cnt) in enumerate(top_keywords, start=1):
+            print(f"  {idx:2d}. {kw} ({cnt})")
+    else:
+        print("  (none)")
     return 0
 
 

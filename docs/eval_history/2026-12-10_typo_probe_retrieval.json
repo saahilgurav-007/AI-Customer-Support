@@ -1,0 +1,231 @@
+{
+  "summary": {
+    "eval_set": "dmax_probe_typos_v1.json",
+    "n": 12,
+    "hit@1": 1.0,
+    "hit@3": 1.0,
+    "hit@4": 1.0,
+    "mrr": 1.0,
+    "min_top_score": 0.6605733326734771,
+    "median_top_score": 0.7296,
+    "max_top_score": 0.7962246474570969
+  },
+  "results": [
+    {
+      "id": "p01",
+      "category": "single_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.7312843853471428,
+      "retrieved_doc_ids": [
+        "product_powerbank_titan",
+        "product_powerbank_titan",
+        "product_powerbank_titan",
+        "product_powerbank_titan",
+        "product_charger_volt",
+        "product_charger_volt"
+      ]
+    },
+    {
+      "id": "p02",
+      "category": "single_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.7075080920315534,
+      "retrieved_doc_ids": [
+        "guide_wifi_setup",
+        "guide_wifi_setup",
+        "guide_wifi_setup",
+        "guide_wifi_setup",
+        "guide_wifi_setup",
+        "product_router_mesh"
+      ]
+    },
+    {
+      "id": "p03",
+      "category": "single_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.7279879192173657,
+      "retrieved_doc_ids": [
+        "returns_policy_v2",
+        "returns_policy_v2",
+        "returns_policy_v2",
+        "returns_policy_v2",
+        "order_cancellation",
+        "order_cancellation"
+      ]
+    },
+    {
+      "id": "p04",
+      "category": "single_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.7084255893290131,
+      "retrieved_doc_ids": [
+        "payment_and_emi",
+        "payment_and_emi",
+        "payment_and_emi",
+        "payment_and_emi",
+        "product_laptop_zenbook",
+        "product_earbuds_sonic"
+      ]
+    },
+    {
+      "id": "p05",
+      "category": "single_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.6605733326734771,
+      "retrieved_doc_ids": [
+        "returns_policy_v2",
+        "returns_policy_v2",
+        "order_tracking",
+        "order_tracking",
+        "returns_policy_v2",
+        "order_cancellation"
+      ]
+    },
+    {
+      "id": "p06",
+      "category": "single_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.783881017200903,
+      "retrieved_doc_ids": [
+        "warranty_policy",
+        "product_tv_vision",
+        "warranty_policy",
+        "warranty_policy",
+        "warranty_policy",
+        "product_phone_pulse"
+      ]
+    },
+    {
+      "id": "p07",
+      "category": "single_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.7091450858321704,
+      "retrieved_doc_ids": [
+        "shipping_policy",
+        "shipping_policy",
+        "shipping_policy",
+        "shipping_policy",
+        "invoices_and_tax",
+        "product_tv_vision"
+      ]
+    },
+    {
+      "id": "p08",
+      "category": "single_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.766476303986977,
+      "retrieved_doc_ids": [
+        "order_cancellation",
+        "order_cancellation",
+        "order_cancellation",
+        "order_cancellation",
+        "order_tracking",
+        "returns_policy_v2"
+      ]
+    },
+    {
+      "id": "p09",
+      "category": "single_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.7448695040195352,
+      "retrieved_doc_ids": [
+        "order_tracking",
+        "order_tracking",
+        "order_tracking",
+        "order_tracking",
+        "invoices_and_tax",
+        "order_cancellation"
+      ]
+    },
+    {
+      "id": "p10",
+      "category": "multi_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.7962246474570969,
+      "retrieved_doc_ids": [
+        "guide_battery_drain",
+        "guide_battery_drain",
+        "guide_battery_drain",
+        "guide_battery_drain",
+        "product_watch_chrono",
+        "product_watch_chrono"
+      ]
+    },
+    {
+      "id": "p11",
+      "category": "single_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.7264975757463837,
+      "retrieved_doc_ids": [
+        "product_charger_volt",
+        "product_charger_volt",
+        "product_charger_volt",
+        "product_charger_volt",
+        "guide_overheating",
+        "guide_overheating"
+      ]
+    },
+    {
+      "id": "p12",
+      "category": "single_doc",
+      "split": "holdout",
+      "hit@1": true,
+      "hit@3": true,
+      "hit@4": true,
+      "mrr": 1.0,
+      "top_score": 0.7679576025376086,
+      "retrieved_doc_ids": [
+        "price_match_policy",
+        "price_match_policy",
+        "price_match_policy",
+        "price_match_policy",
+        "payment_and_emi",
+        "product_tv_vision"
+      ]
+    }
+  ]
+}

@@ -16,6 +16,7 @@ from app.llm.gemini import GeminiEmbeddingProvider
 from app.logging_config import setup_logging
 from app.rag.retriever import Retriever
 from app.rag.vector_store import LocalQdrantVectorStore, VectorStoreLockError
+from app.tools.embed_cache import CachedEmbeddingProvider
 
 REPO_ROOT = BACKEND_DIR.parent
 
@@ -95,6 +96,17 @@ def _score_distribution(scores: list[float]) -> tuple[float, float, float]:
     return (min(scores), statistics.median(scores), max(scores))
 
 
+def derive_noise_floor_from_tune(
+    tune_answerable_and_general_scores: list[float],
+    margin: float = 0.03,
+) -> float:
+    """Derive RAG_NOISE_FLOOR from TUNE splits only: min(tune answerable + general_advice top scores) - 0.03."""
+    if not tune_answerable_and_general_scores:
+        return 0.5
+    raw = min(tune_answerable_and_general_scores) - margin
+    return round(max(0.0, min(1.0, raw)), 4)
+
+
 def suggest_min_score_from_tune(
     tune_answerable_scores: list[float],
     tune_refuse_scores: list[float],
@@ -165,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--set", dest="eval_set", required=True, help="Path to eval JSON file.")
     parser.add_argument("--delay", type=float, default=0.5, help="Delay in seconds between query embeddings.")
     parser.add_argument("--max-requests", type=int, default=60, help="Max embedding API calls allowed.")
+    parser.add_argument("--stop-on-429", action="store_true", help="Stop immediately on first upstream 429.")
     parser.add_argument("--yes", action="store_true", help="Confirm running live embedding calls.")
     args = parser.parse_args(argv)
 
@@ -175,9 +188,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     eval_items = json.loads(eval_path.read_text(encoding="utf-8"))
-    estimated_calls = len(eval_items)
+    settings = Settings()
+    raw_embedder = GeminiEmbeddingProvider(
+        api_key=settings.GEMINI_API_KEY,
+        model=settings.GEMINI_EMBED_MODEL,
+        output_dimensionality=settings.GEMINI_EMBED_DIM,
+        max_retries=0 if args.stop_on_429 else 5,
+    )
+    embedder = CachedEmbeddingProvider(raw_embedder, dim=settings.GEMINI_EMBED_DIM)
+    estimated_calls = embedder.count_uncached([it["question"] for it in eval_items])
     print(f"Eval set: {eval_path} ({len(eval_items)} questions)")
-    print(f"Estimated Gemini query embedding API calls: {estimated_calls}")
+    print(f"Estimated live Gemini query embedding API calls (uncached): {estimated_calls}")
 
     if estimated_calls > args.max_requests:
         print(
@@ -187,11 +208,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     run_live = os.environ.get("RUN_LIVE", "").strip() == "1"
-    if not (args.yes or run_live):
+    if estimated_calls > 0 and not (args.yes or run_live):
         print("Aborted: pass --yes or set RUN_LIVE=1 to execute live embedding calls.")
         return 2
-
-    settings = Settings()
     try:
         vector_store = LocalQdrantVectorStore(
             path=settings.QDRANT_PATH,
@@ -207,11 +226,6 @@ def main(argv: list[str] | None = None) -> int:
             print("ERROR: Vector store index is empty. Run 'python -m app.rag.ingest' first.", file=sys.stderr)
             return 1
 
-        embedder = GeminiEmbeddingProvider(
-            api_key=settings.GEMINI_API_KEY,
-            model=settings.GEMINI_EMBED_MODEL,
-            output_dimensionality=settings.GEMINI_EMBED_DIM,
-        )
         retriever = Retriever(
             embedder=embedder,
             vector_store=vector_store,
@@ -224,8 +238,9 @@ def main(argv: list[str] | None = None) -> int:
             eval_items=eval_items,
             retriever=retriever,
             top_k=settings.RAG_TOP_K,
-            delay_seconds=max(0.0, args.delay),
+            delay_seconds=max(0.0, args.delay) if estimated_calls > 0 else 0.0,
         )
+        print(f"Embedding cache stats: live_calls={embedder.live_calls}, cache_hits={embedder.cache_hits}")
     finally:
         vector_store.close()
 
@@ -294,7 +309,9 @@ def main(argv: list[str] | None = None) -> int:
         [r.top_score for r in tune_ans],
         [r.top_score for r in tune_ref],
     )
+    noise_floor = derive_noise_floor_from_tune([r.top_score for r in (tune_ans + tune_gen)])
     print(f"\nSuggested RAG_MIN_SCORE (from TUNE only): {suggested_t:.4f}")
+    print(f"Derived RAG_NOISE_FLOOR (TUNE answerable+general min - 0.03): {noise_floor:.4f}")
 
     ha_min, ha_med, ha_max = _score_distribution([r.top_score for r in holdout_ans])
     hr_min, hr_med, hr_max = _score_distribution([r.top_score for r in holdout_ref])

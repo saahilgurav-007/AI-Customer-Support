@@ -41,11 +41,11 @@ def create_app(
     session_factory = create_session_factory(engine)
 
     canary = generate_canary()
-    system_prompt = load_system_prompt(
+    no_context_system_prompt = load_system_prompt(
         app_name=cfg.APP_NAME,
         company_name=cfg.COMPANY_NAME,
         canary=canary,
-        version="support_v3.md",
+        version="support_v5_nocontext.md",
     )
     context_system_prompt = load_system_prompt(
         app_name=cfg.APP_NAME,
@@ -53,6 +53,13 @@ def create_app(
         canary=canary,
         version="support_v5.md",
     )
+    unified_system_prompt = load_system_prompt(
+        app_name=cfg.APP_NAME,
+        company_name=cfg.COMPANY_NAME,
+        canary=canary,
+        version="support_v6.md",
+    )
+    system_prompt = unified_system_prompt if cfg.PROMPT_MODE == "unified" else no_context_system_prompt
 
     provider = llm_provider or GeminiProvider(
         api_key=cfg.GEMINI_API_KEY,
@@ -90,11 +97,14 @@ def create_app(
             embedder=embedder,
             vector_store=vector_store,
             context_system_prompt=context_system_prompt,
-            no_context_system_prompt=system_prompt,
+            no_context_system_prompt=no_context_system_prompt,
             top_k=cfg.RAG_TOP_K,
             floor_score=cfg.RAG_FLOOR_SCORE,
             lexical_boost_per_token=cfg.RAG_LEXICAL_BOOST_PER_TOKEN,
             lexical_boost_cap=cfg.RAG_LEXICAL_BOOST_CAP,
+            prompt_mode=cfg.PROMPT_MODE,
+            unified_system_prompt=unified_system_prompt,
+            noise_floor_score=cfg.RAG_NOISE_FLOOR,
         )
 
     traffic = TrafficController(
