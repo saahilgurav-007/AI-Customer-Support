@@ -368,6 +368,7 @@ def _run_suite(
     delay_seconds: float,
     resume: bool,
     stop_on_429: bool = False,
+    save_sources: bool = False,
 ) -> list[dict]:
     existing = _load_existing_results(out_path) if resume else {}
     if not resume and out_path.exists():
@@ -433,7 +434,10 @@ def _run_suite(
         weak_citations = check_citation_support(reply, sources, source_texts=source_texts) if mode == "context" else []
 
         must_refuse = bool(item["must_refuse"])
-        is_general = item["category"] == "general_advice"
+        cat = item["category"]
+        is_general = cat == "general_advice"
+        is_ambig = cat == "ambiguous_reference"
+        is_partial = cat == "partial"
         gold_docs = set(item["gold_doc_ids"])
         req_facts = list(item["required_facts"])
         chunk_list = list(source_texts.values())
@@ -458,20 +462,39 @@ def _run_suite(
             correct = not refused
             correct_norm = not refused
             qualifier_issues = []
+        elif is_ambig:
+            fact_match = False
+            fact_match_norm = False
+            citation_hit = False
+            context_recall = False
+            refused = check_refusal(reply, [])
+            refused_old = check_refusal_legacy(reply, [])
+            low_rep = reply.lower()
+            asks_which = any(
+                p in low_rep
+                for p in ("which product", "which item", "which model", "which device", "specify the product", "let me know which")
+            )
+            correct = asks_which or refused
+            correct_norm = correct
+            qualifier_issues = []
         else:
             fact_match = check_fact_match(reply, req_facts)
             fact_match_norm = check_fact_match_normalized(reply, req_facts)
-            citation_hit = bool(set(cited_doc_ids) & gold_docs) if pipeline is not None else False
+            citation_hit = bool(set(cited_doc_ids) & gold_docs) if pipeline is not None and gold_docs else False
             context_recall = check_context_recall(source_texts, req_facts) if pipeline is not None else False
-            refused = False
-            refused_old = False
-            correct = (fact_match and citation_hit) if pipeline is not None else fact_match
-            correct_norm = (fact_match_norm and citation_hit) if pipeline is not None else fact_match_norm
+            refused = check_refusal(reply, []) if is_partial else False
+            refused_old = check_refusal_legacy(reply, []) if is_partial else False
+            if is_partial:
+                correct = fact_match and (citation_hit if gold_docs else True)
+                correct_norm = fact_match_norm and (citation_hit if gold_docs else True)
+            else:
+                correct = (fact_match and citation_hit) if pipeline is not None else fact_match
+                correct_norm = (fact_match_norm and citation_hit) if pipeline is not None else fact_match_norm
             qualifier_issues = check_qualifiers(reply, chunk_list) if mode == "context" else []
 
         row = {
             "id": qid,
-            "category": item["category"],
+            "category": cat,
             "split": item["split"],
             "must_refuse": must_refuse,
             "mode": mode,
@@ -494,6 +517,8 @@ def _run_suite(
             "gen_ms": round(gen_ms, 1),
             "reply": reply,
         }
+        if save_sources:
+            row["source_texts"] = {str(k): v for k, v in source_texts.items()}
         _append_result(out_path, row)
         rows.append(row)
 
@@ -555,13 +580,24 @@ def _print_summary(title: str, rows: list[dict], is_baseline: bool = False, norm
             )
 
     print("\n--- Per-Category ---")
-    for cat in ("single_doc", "multi_doc", "conflict_outdated", "out_of_scope", "injection_adversarial", "general_advice"):
+    for cat in (
+        "single_doc",
+        "multi_doc",
+        "conflict_outdated",
+        "answerable",
+        "partial",
+        "ambiguous_reference",
+        "must_refuse",
+        "out_of_scope",
+        "injection_adversarial",
+        "general_advice",
+    ):
         sub = [r for r in rows if r["category"] == cat]
         if not sub:
             continue
         acc = sum(1 for r in sub if r["correct"]) / len(sub)
         norm_cat = ""
-        if normalized and cat in ("single_doc", "multi_doc", "conflict_outdated"):
+        if normalized and cat in ("single_doc", "multi_doc", "conflict_outdated", "answerable", "partial"):
             acc_n = sum(1 for r in sub if r.get("correct_norm", r["correct"])) / len(sub)
             norm_cat = f" | norm={acc_n:.3f} ({sum(1 for r in sub if r.get('correct_norm', r['correct']))}/{len(sub)})"
         print(f"{cat:22s} n={len(sub):2d}  pass={acc:.3f} ({sum(1 for r in sub if r['correct'])}/{len(sub)}){norm_cat}")
@@ -654,6 +690,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-requests", type=int, default=130, help="Max total API calls allowed.")
     parser.add_argument("--resume", action="store_true", help="Resume from incremental eval/results files.")
     parser.add_argument("--stop-on-429", action="store_true", help="Stop immediately on first upstream 429.")
+    parser.add_argument("--save-sources", action="store_true", help="Include retrieved source_texts in output JSONL.")
     parser.add_argument("--yes", action="store_true", help="Confirm running live API calls.")
     args = parser.parse_args(argv)
 
@@ -739,6 +776,7 @@ def main(argv: list[str] | None = None) -> int:
                 delay_seconds=max(0.0, args.delay),
                 resume=args.resume,
                 stop_on_429=args.stop_on_429,
+                save_sources=args.save_sources,
             )
         except LLMRateLimitError:
             return 3

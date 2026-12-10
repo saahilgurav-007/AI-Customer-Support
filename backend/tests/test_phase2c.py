@@ -39,6 +39,10 @@ def test_support_v5_prompt_loads_and_contains_canary_placeholder() -> None:
     assert "business hours" in raw
     assert "business days" in raw
     assert "per order" in raw
+    assert "ask which product they mean instead of refusing or guessing" in raw
+    assert "Never invent procedures, steps, or reasons" in raw
+    assert "state only the documented part" in raw
+    assert "more than once per conversation" in raw
 
     rendered = load_system_prompt(
         app_name="DMax Assistant",
