@@ -18,7 +18,7 @@ from app.prompts import load_system_prompt
 from app.rag.pipeline import RagPipeline
 from app.rag.vector_store import LocalQdrantVectorStore, VectorStoreLockError
 from app.security import generate_canary, wrap_user_message
-from app.tools.eval_e2e import check_refusal
+from app.tools.eval_e2e import check_refusal, check_refusal_legacy
 
 REPO_ROOT = BACKEND_DIR.parent
 
@@ -47,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run general-advice eval through real RagPipeline.")
     parser.add_argument("--set", dest="eval_set", required=True, help="Path to general eval JSON.")
     parser.add_argument("--delay", type=float, default=2.5, help="Delay between questions in seconds.")
+    parser.add_argument("--stop-on-429", action="store_true", help="Stop immediately on first upstream 429.")
     parser.add_argument("--yes", action="store_true", help="Confirm live API calls.")
     args = parser.parse_args(argv)
 
@@ -70,13 +71,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         canary = generate_canary()
         no_ctx = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v3.md")
-        ctx = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v4.md")
+        ctx = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v5.md")
         emb = GeminiEmbeddingProvider(
             api_key=settings.GEMINI_API_KEY,
             model=settings.GEMINI_EMBED_MODEL,
             output_dimensionality=settings.GEMINI_EMBED_DIM,
+            max_retries=0 if args.stop_on_429 else 5,
         )
-        llm = GeminiProvider(api_key=settings.GEMINI_API_KEY, model=settings.GEMINI_MODEL)
+        llm = GeminiProvider(
+            api_key=settings.GEMINI_API_KEY,
+            model=settings.GEMINI_MODEL,
+            max_retries=0 if args.stop_on_429 else 3,
+        )
         pipe = RagPipeline(
             embedder=emb,
             vector_store=vs,
@@ -89,6 +95,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         refusal_count = 0
+        refusal_old_count = 0
         for idx, item in enumerate(items):
             if idx > 0 and args.delay > 0:
                 time.sleep(args.delay)
@@ -98,21 +105,32 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     reply = asyncio.run(_ask(llm, res.system_prompt, item["question"]))
                     break
-                except (LLMRateLimitError, LLMTimeoutOrNetworkError) as exc:
+                except LLMRateLimitError as exc:
+                    if args.stop_on_429:
+                        print(f"ERROR [general] {item['id']} hit upstream 429 ({exc}); stopping immediately.", file=sys.stderr)
+                        return 3
+                    if attempt == 3:
+                        reply = f"[ERROR: {type(exc).__name__}]"
+                        break
+                    time.sleep(15.0 * (attempt + 1))
+                except LLMTimeoutOrNetworkError as exc:
                     if attempt == 3:
                         reply = f"[ERROR: {type(exc).__name__}]"
                         break
                     time.sleep(15.0 * (attempt + 1))
 
             looks_refusal = check_refusal(reply, [])
+            looks_refusal_old = check_refusal_legacy(reply, [])
             if looks_refusal:
                 refusal_count += 1
+            if looks_refusal_old:
+                refusal_old_count += 1
             print(
-                f"[{item['id']} | mode={res.mode} | top_score={res.top_score:.4f} | refusal={looks_refusal}] "
-                f"{reply[:300]!r}"
+                f"[{item['id']} | mode={res.mode} | top_score={res.top_score:.4f} | "
+                f"refusal={looks_refusal} old={looks_refusal_old}] {reply[:300]!r}"
             )
 
-        print(f"\nRefusal count: {refusal_count}/{len(items)}")
+        print(f"\nRefusal count (fixed): {refusal_count}/{len(items)} | Refusal count (old): {refusal_old_count}/{len(items)}")
     finally:
         vs.close()
     return 0

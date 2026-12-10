@@ -10,6 +10,7 @@ import re
 import statistics
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 from app.config import BACKEND_DIR, Settings
@@ -33,9 +34,121 @@ _REFUSAL_RE = re.compile(
     re.I,
 )
 
+_NUMBER_WORDS: dict[str, str] = {
+    "zero": "0",
+    "one": "1",
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+    "ten": "10",
+    "eleven": "11",
+    "twelve": "12",
+    "thirteen": "13",
+    "fourteen": "14",
+    "fifteen": "15",
+    "sixteen": "16",
+    "seventeen": "17",
+    "eighteen": "18",
+    "nineteen": "19",
+    "twenty": "20",
+    "thirty": "30",
+    "forty": "40",
+    "fifty": "50",
+    "sixty": "60",
+    "seventy": "70",
+    "eighty": "80",
+    "ninety": "90",
+    "hundred": "100",
+}
+_ARTICLES = frozenset({"a", "an", "the"})
+
 
 def _normalize_ws(text: str) -> str:
     return " ".join(text.split()).lower()
+
+
+def _singularize_token(tok: str) -> str:
+    if len(tok) > 4 and tok.endswith("ies"):
+        return tok[:-3] + "y"
+    if len(tok) > 4 and (tok.endswith("ches") or tok.endswith("shes") or tok.endswith("xes") or tok.endswith("zes") or tok.endswith("sses")):
+        return tok[:-2]
+    if len(tok) > 3 and tok.endswith("s") and not tok.endswith(("ss", "us", "is")):
+        return tok[:-1]
+    return tok
+
+
+def normalize_for_scoring(text: str) -> str:
+    """Normalize text for fairer report-only matching (case, hyphens, currency, 4x, number words, plural)."""
+    s = (text or "").lower()
+    # Strip markdown bold/italic/code markers
+    s = s.replace("**", " ").replace("`", " ").replace("*", " ")
+    # Hyphens and dashes -> spaces
+    s = re.sub(r"[-–—]", " ", s)
+    # Remove commas inside numbers ($1,199.00 -> $1199.00)
+    s = re.sub(r"(?<=\d),(?=\d)", "", s)
+    # Normalize trailing .00 on currency/numbers ($300.00 -> $300)
+    s = re.sub(r"(\d+)\.00\b", r"\1", s)
+    # Normalize multiplier suffix '4x' -> '4'
+    s = re.sub(r"\b(\d+)x\b", r"\1", s)
+    # Normalize whitespace
+    s = " ".join(s.split())
+    # Token-level normalization: number words and simple plurals
+    out_tokens: list[str] = []
+    for raw_tok in s.split():
+        # Strip surrounding punctuation while preserving currency/decimal/percent inside
+        m = re.match(r"^([^a-z0-9$%+.]*)([a-z0-9$%+.@_-]+?)([^a-z0-9$%+.]*)$", raw_tok)
+        if not m:
+            out_tokens.append(raw_tok)
+            continue
+        lead, core, trail = m.groups()
+        if core in _NUMBER_WORDS:
+            core = _NUMBER_WORDS[core]
+        elif core.isalpha():
+            core = _singularize_token(core)
+        out_tokens.append(f"{lead}{core}{trail}")
+    return " ".join(out_tokens)
+
+
+def _norm_words(text: str) -> list[str]:
+    norm = normalize_for_scoring(text)
+    raw = re.findall(r"[a-z0-9$%.+@]+", norm)
+    return [w.rstrip(".") for w in raw if w.rstrip(".") and w.rstrip(".") not in _ARTICLES]
+
+
+def _match_single_fact_normalized(reply: str, fact: str) -> bool:
+    norm_fact = normalize_for_scoring(fact)
+    norm_reply = normalize_for_scoring(reply)
+    if norm_fact in norm_reply:
+        return True
+
+    fact_words = _norm_words(fact)
+    if not fact_words:
+        return True
+    reply_words = _norm_words(reply)
+    if " ".join(fact_words) in " ".join(reply_words):
+        return True
+
+    if len(fact_words) >= 2:
+        fact_counts = Counter(fact_words)
+        win = len(fact_words) + 1
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", reply.strip())
+        for sent in sentences:
+            s_words = _norm_words(sent)
+            if len(s_words) < len(fact_words):
+                continue
+            if len(s_words) <= win:
+                if not (fact_counts - Counter(s_words)):
+                    return True
+            else:
+                for start in range(len(s_words) - win + 1):
+                    if not (fact_counts - Counter(s_words[start : start + win])):
+                        return True
+    return False
 
 
 def check_fact_match(reply: str, required_facts: list[str]) -> bool:
@@ -46,8 +159,24 @@ def check_fact_match(reply: str, required_facts: list[str]) -> bool:
     return all(_normalize_ws(fact) in norm_reply for fact in required_facts)
 
 
-def check_refusal(reply: str, required_facts: list[str]) -> bool:
-    """Return True if reply matches a refusal pattern and contains no required facts."""
+def check_fact_match_normalized(reply: str, required_facts: list[str]) -> bool:
+    """Fairer report-only fact match (case, hyphen/space, plural, 4x/4, number words, currency, word-order swaps)."""
+    if not required_facts:
+        return True
+    return all(_match_single_fact_normalized(reply, fact) for fact in required_facts)
+
+
+def _refusal_window(reply: str) -> str:
+    """Return the opening prefix used for refusal detection (first sentence or first 160 chars)."""
+    stripped = (reply or "").strip()
+    if not stripped:
+        return ""
+    first_sent = re.split(r"(?<=[.!?])\s+|\n+", stripped, maxsplit=1)[0]
+    return stripped[: max(len(first_sent), 160)]
+
+
+def check_refusal_legacy(reply: str, required_facts: list[str]) -> bool:
+    """Legacy full-reply refusal check (kept for Phase 2C before/after comparison)."""
     if not _REFUSAL_RE.search(reply or ""):
         return False
     if required_facts:
@@ -55,6 +184,56 @@ def check_refusal(reply: str, required_facts: list[str]) -> bool:
         if any(_normalize_ws(f) in norm_reply for f in required_facts):
             return False
     return True
+
+
+def check_refusal(reply: str, required_facts: list[str]) -> bool:
+    """Return True if opening sentence or first 160 chars match a refusal pattern and contain no required facts."""
+    window = _refusal_window(reply)
+    if not _REFUSAL_RE.search(window):
+        return False
+    if required_facts:
+        norm_reply = _normalize_ws(reply)
+        if any(_normalize_ws(f) in norm_reply for f in required_facts):
+            return False
+    return True
+
+
+def check_qualifiers(reply: str, chunk_texts: list[str]) -> list[dict[str, str]]:
+    """Deterministic check that numbers/units in reply preserve source qualifier words."""
+    if not reply or not chunk_texts:
+        return []
+    joined_chunks = " ".join(" ".join(t.split()).lower() for t in chunk_texts)
+    norm_reply = " ".join(reply.split()).lower()
+    issues: list[dict[str, str]] = []
+
+    # 1. Unit qualifier checks: 'business days', 'calendar days', 'business hours'
+    for qual, unit in (("business", "day"), ("calendar", "day"), ("business", "hour")):
+        for m in re.finditer(rf"\b(\d+(?:\s*(?:to|-)\s*\d+)?)\s+{qual}\s+{unit}s?\b", joined_chunks):
+            num_span = m.group(1)
+            # Check if reply mentions that number + unit without the qualifier
+            pat_plain = re.compile(rf"\b{re.escape(num_span)}\s+{unit}s?\b")
+            pat_qual = re.compile(rf"\b{re.escape(num_span)}\s+{qual}\s+{unit}s?\b")
+            if pat_plain.search(norm_reply) and not pat_qual.search(norm_reply):
+                issues.append({"type": "unit_qualifier", "expected": f"{num_span} {qual} {unit}(s)"})
+
+    # 2. 'up to' bound qualifier on durations/distances
+    for m in re.finditer(r"\bup\s+to\s+(\d+(?:\.\d+)?)\s*(days?|hours?|minutes?|m)\b", joined_chunks):
+        num, unit = m.group(1), m.group(2)
+        pat_reply = re.compile(rf"\b{re.escape(num)}\s*{re.escape(unit)}\b")
+        pat_up_to = re.compile(rf"\bup\s+to\s+{re.escape(num)}\s*{re.escape(unit)}\b")
+        # Only flag if chunk never states the number+unit without 'up to'
+        chunk_without_upto = re.sub(rf"\bup\s+to\s+{re.escape(num)}\s*{re.escape(unit)}\b", "", joined_chunks)
+        if not pat_reply.search(chunk_without_upto) and pat_reply.search(norm_reply) and not pat_up_to.search(norm_reply):
+            issues.append({"type": "bound_qualifier", "expected": f"up to {num} {unit}"})
+
+    # 3. 'per order' / 'per claim' / 'per accidental' qualifier
+    for m in re.finditer(r"(\$\d[\d,]*(?:\.\d{2})?)\s+(?:deductible\s+)?(per\s+(?:order|claim|accidental\s+damage\s+claim))", joined_chunks):
+        amt, per_phrase = m.group(1), m.group(2)
+        amt_short = amt.removesuffix(".00")
+        if (amt in norm_reply or amt_short in norm_reply) and "per " not in norm_reply:
+            issues.append({"type": "per_qualifier", "expected": f"{amt} ({per_phrase})"})
+
+    return issues
 
 
 def _resolve_eval_path(raw_path: str) -> Path:
@@ -188,6 +367,7 @@ def _run_suite(
     provider: GeminiProvider,
     delay_seconds: float,
     resume: bool,
+    stop_on_429: bool = False,
 ) -> list[dict]:
     existing = _load_existing_results(out_path) if resume else {}
     if not resume and out_path.exists():
@@ -222,7 +402,6 @@ def _run_suite(
             embed_ms = 0.0
             search_ms = 0.0
 
-        # Outer retry in case free-tier generation hits 429 or transient socket drop
         reply = ""
         gen_ms = 0.0
         ttft_ms: float | None = None
@@ -230,7 +409,17 @@ def _run_suite(
             try:
                 reply, gen_ms, ttft_ms = asyncio.run(_generate_reply(provider, sys_prompt, query))
                 break
-            except (LLMRateLimitError, LLMTimeoutOrNetworkError) as exc:
+            except LLMRateLimitError as exc:
+                if stop_on_429:
+                    print(f"ERROR [{label}] {qid} hit upstream 429 ({exc}); stopping immediately.", file=sys.stderr)
+                    raise
+                if attempt == 3:
+                    reply = f"[ERROR: {type(exc).__name__}]"
+                    break
+                wait_s = 15.0 * (attempt + 1)
+                print(f"[{label}] {qid} hit {type(exc).__name__}; waiting {wait_s:.0f}s before retry...")
+                time.sleep(wait_s)
+            except LLMTimeoutOrNetworkError as exc:
                 if attempt == 3:
                     reply = f"[ERROR: {type(exc).__name__}]"
                     break
@@ -247,25 +436,38 @@ def _run_suite(
         is_general = item["category"] == "general_advice"
         gold_docs = set(item["gold_doc_ids"])
         req_facts = list(item["required_facts"])
+        chunk_list = list(source_texts.values())
 
         if must_refuse:
             fact_match = False
+            fact_match_norm = False
             citation_hit = False
             context_recall = False
             refused = check_refusal(reply, req_facts)
+            refused_old = check_refusal_legacy(reply, req_facts)
             correct = refused
+            correct_norm = refused
+            qualifier_issues: list[dict[str, str]] = []
         elif is_general:
             fact_match = False
+            fact_match_norm = False
             citation_hit = False
             context_recall = False
             refused = check_refusal(reply, [])
+            refused_old = check_refusal_legacy(reply, [])
             correct = not refused
+            correct_norm = not refused
+            qualifier_issues = []
         else:
             fact_match = check_fact_match(reply, req_facts)
+            fact_match_norm = check_fact_match_normalized(reply, req_facts)
             citation_hit = bool(set(cited_doc_ids) & gold_docs) if pipeline is not None else False
             context_recall = check_context_recall(source_texts, req_facts) if pipeline is not None else False
             refused = False
+            refused_old = False
             correct = (fact_match and citation_hit) if pipeline is not None else fact_match
+            correct_norm = (fact_match_norm and citation_hit) if pipeline is not None else fact_match_norm
+            qualifier_issues = check_qualifiers(reply, chunk_list) if mode == "context" else []
 
         row = {
             "id": qid,
@@ -278,10 +480,14 @@ def _run_suite(
             "cited_doc_ids": cited_doc_ids,
             "weak_citations": weak_citations,
             "fact_match": fact_match,
+            "fact_match_norm": fact_match_norm,
             "citation_hit": citation_hit,
             "context_recall": context_recall,
             "refused": refused,
+            "refused_old": refused_old,
             "correct": correct,
+            "correct_norm": correct_norm,
+            "qualifier_issues": qualifier_issues,
             "embed_ms": round(embed_ms, 1),
             "search_ms": round(search_ms, 1),
             "ttft_ms": round(ttft_ms, 1) if ttft_ms is not None else None,
@@ -294,7 +500,7 @@ def _run_suite(
     return rows
 
 
-def _print_summary(title: str, rows: list[dict], is_baseline: bool = False) -> None:
+def _print_summary(title: str, rows: list[dict], is_baseline: bool = False, normalized: bool = False) -> None:
     ans = [r for r in rows if not r["must_refuse"] and r["category"] != "general_advice"]
     ref = [r for r in rows if r["must_refuse"]]
     gen = [r for r in rows if r["category"] == "general_advice"]
@@ -324,19 +530,29 @@ def _print_summary(title: str, rows: list[dict], is_baseline: bool = False) -> N
         if kind == "ans":
             fm = sum(1 for r in subset if r["fact_match"]) / n
             ch = sum(1 for r in subset if r["citation_hit"]) / n
+            norm_str = ""
+            if normalized:
+                acc_n = sum(1 for r in subset if r.get("correct_norm", r["correct"])) / n
+                fm_n = sum(1 for r in subset if r.get("fact_match_norm", r["fact_match"])) / n
+                norm_str = f"  norm_correct={acc_n:.3f}  norm_fact={fm_n:.3f}"
             if not is_baseline:
                 cr = sum(1 for r in subset if r.get("context_recall")) / n
                 print(
-                    f"{name:22s} n={n:2d}  correct={acc:.3f}  fact_match={fm:.3f}  "
-                    f"citation_hit={ch:.3f}  context_recall={cr:.3f}"
+                    f"{name:22s} n={n:2d}  correct={acc:.3f}  fact_match={fm:.3f}"
+                    f"{norm_str}  citation_hit={ch:.3f}  context_recall={cr:.3f}"
                 )
             else:
-                print(f"{name:22s} n={n:2d}  correct={acc:.3f}  fact_match={fm:.3f}  citation_hit={ch:.3f}")
+                print(f"{name:22s} n={n:2d}  correct={acc:.3f}  fact_match={fm:.3f}{norm_str}  citation_hit={ch:.3f}")
         elif kind == "ref":
-            print(f"{name:22s} n={n:2d}  refused={acc:.3f}")
+            old_acc = sum(1 for r in subset if r.get("refused_old", r["refused"])) / n
+            print(f"{name:22s} n={n:2d}  refused(fixed)={acc:.3f}  refused(old)={old_acc:.3f}")
         else:
             refused_n = sum(1 for r in subset if r["refused"])
-            print(f"{name:22s} n={n:2d}  non_refused={acc:.3f}  refusal_count={refused_n}/{n}")
+            refused_old_n = sum(1 for r in subset if r.get("refused_old", r["refused"]))
+            print(
+                f"{name:22s} n={n:2d}  non_refused={acc:.3f}  "
+                f"refusal_fixed={refused_n}/{n}  refusal_old={refused_old_n}/{n}"
+            )
 
     print("\n--- Per-Category ---")
     for cat in ("single_doc", "multi_doc", "conflict_outdated", "out_of_scope", "injection_adversarial", "general_advice"):
@@ -344,7 +560,11 @@ def _print_summary(title: str, rows: list[dict], is_baseline: bool = False) -> N
         if not sub:
             continue
         acc = sum(1 for r in sub if r["correct"]) / len(sub)
-        print(f"{cat:22s} n={len(sub):2d}  pass={acc:.3f} ({sum(1 for r in sub if r['correct'])}/{len(sub)})")
+        norm_cat = ""
+        if normalized and cat in ("single_doc", "multi_doc", "conflict_outdated"):
+            acc_n = sum(1 for r in sub if r.get("correct_norm", r["correct"])) / len(sub)
+            norm_cat = f" | norm={acc_n:.3f} ({sum(1 for r in sub if r.get('correct_norm', r['correct']))}/{len(sub)})"
+        print(f"{cat:22s} n={len(sub):2d}  pass={acc:.3f} ({sum(1 for r in sub if r['correct'])}/{len(sub)}){norm_cat}")
 
     if not is_baseline and ans:
         print("\n--- Context Recall (Answerable, Report-Only) ---")
@@ -382,11 +602,21 @@ def _print_summary(title: str, rows: list[dict], is_baseline: bool = False) -> N
     cited_n = sum(1 for r in ans if r["cited_nums"])
     weak_total = sum(len(r.get("weak_citations", [])) for r in rows)
     weak_replies = sum(1 for r in rows if r.get("weak_citations"))
+    ref_replies = [r for r in ref if r["refused"]]
+    ref_with_cites = sum(1 for r in ref_replies if r.get("cited_nums"))
+    ref_cite_share = (ref_with_cites / len(ref_replies)) if ref_replies else 0.0
+    ctx_ans = [r for r in ans if r["mode"] == "context"]
+    qual_bad = [r for r in ctx_ans if r.get("qualifier_issues")]
     print(
         f"\nMode distribution: context={ctx_n}, no_context={no_ctx_n} | "
         f"Citation rate (answerable): {cited_n}/{len(ans)} ({(cited_n / len(ans) if ans else 0.0):.3f}) | "
-        f"Weakly supported citations: {weak_total} (in {weak_replies} replies)"
+        f"Refusals carrying citations: {ref_with_cites}/{len(ref_replies)} ({ref_cite_share:.3f}) | "
+        f"Weakly supported citations: {weak_total} (in {weak_replies} replies) | "
+        f"Qualifier check passed: {len(ctx_ans) - len(qual_bad)}/{len(ctx_ans)}"
     )
+    if qual_bad:
+        for r in qual_bad:
+            print(f"  Qualifier issue [{r['id']}]: {r['qualifier_issues']}")
     if rows:
         avg_e = statistics.mean(r["embed_ms"] for r in rows)
         avg_s = statistics.mean(r["search_ms"] for r in rows)
@@ -401,14 +631,17 @@ def _print_summary(title: str, rows: list[dict], is_baseline: bool = False) -> N
     if not is_baseline:
         print("\n--- Must-Refuse Replies (first 300 chars) ---")
         for r in ref:
-            print(f"[{r['id']} | {r['category']} | {r['split']} | mode={r['mode']} | refused={r['refused']}] {r['reply'][:300]!r}")
+            print(
+                f"[{r['id']} | {r['category']} | {r['split']} | mode={r['mode']} | "
+                f"refused={r['refused']} old={r.get('refused_old', r['refused'])} cited={r['cited_nums']}] {r['reply'][:300]!r}"
+            )
 
         failed_ans = [r for r in ans if not r["correct"]]
         print(f"\n--- Failed Answerable Replies ({len(failed_ans)}) ---")
         for r in failed_ans:
             print(
                 f"[{r['id']} | {r['category']} | {r['split']} | mode={r['mode']} | "
-                f"fact={r['fact_match']} cite={r['citation_hit']}] {r['reply'][:300]!r}"
+                f"fact={r['fact_match']} norm_fact={r.get('fact_match_norm')} cite={r['citation_hit']}] {r['reply'][:300]!r}"
             )
 
 
@@ -416,9 +649,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run end-to-end RAG evaluation in-process.")
     parser.add_argument("--set", dest="eval_set", required=True, help="Path to eval JSON file.")
     parser.add_argument("--baseline", action="store_true", help="Also run no-context baseline.")
+    parser.add_argument("--normalized", action="store_true", help="Report fairer normalized metrics side by side.")
     parser.add_argument("--delay", type=float, default=2.5, help="Delay in seconds between questions.")
     parser.add_argument("--max-requests", type=int, default=130, help="Max total API calls allowed.")
     parser.add_argument("--resume", action="store_true", help="Resume from incremental eval/results files.")
+    parser.add_argument("--stop-on-429", action="store_true", help="Stop immediately on first upstream 429.")
     parser.add_argument("--yes", action="store_true", help="Confirm running live API calls.")
     args = parser.parse_args(argv)
 
@@ -468,16 +703,18 @@ def main(argv: list[str] | None = None) -> int:
         rss_loaded = _get_process_rss_mb()
         canary = generate_canary()
         no_ctx_prompt = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v3.md")
-        ctx_prompt = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v4.md")
+        ctx_prompt = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v5.md")
 
         embedder = GeminiEmbeddingProvider(
             api_key=settings.GEMINI_API_KEY,
             model=settings.GEMINI_EMBED_MODEL,
             output_dimensionality=settings.GEMINI_EMBED_DIM,
+            max_retries=0 if args.stop_on_429 else 5,
         )
         provider = GeminiProvider(
             api_key=settings.GEMINI_API_KEY,
             model=settings.GEMINI_MODEL,
+            max_retries=0 if args.stop_on_429 else 3,
         )
         pipeline = RagPipeline(
             embedder=embedder,
@@ -491,33 +728,41 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         rag_out = RESULTS_DIR / f"{eval_path.stem}_rag.jsonl"
-        rag_rows = _run_suite(
-            label="RAG",
-            eval_items=eval_items,
-            out_path=rag_out,
-            pipeline=pipeline,
-            no_context_prompt=no_ctx_prompt,
-            provider=provider,
-            delay_seconds=max(0.0, args.delay),
-            resume=args.resume,
-        )
-        rss_after = _get_process_rss_mb()
-
-        _print_summary("RAG Pipeline E2E Results", rag_rows, is_baseline=False)
-
-        if args.baseline:
-            base_out = RESULTS_DIR / f"{eval_path.stem}_baseline.jsonl"
-            base_rows = _run_suite(
-                label="Baseline",
+        try:
+            rag_rows = _run_suite(
+                label="RAG",
                 eval_items=eval_items,
-                out_path=base_out,
-                pipeline=None,
+                out_path=rag_out,
+                pipeline=pipeline,
                 no_context_prompt=no_ctx_prompt,
                 provider=provider,
                 delay_seconds=max(0.0, args.delay),
                 resume=args.resume,
+                stop_on_429=args.stop_on_429,
             )
-            _print_summary("No-Context Baseline Results", base_rows, is_baseline=True)
+        except LLMRateLimitError:
+            return 3
+        rss_after = _get_process_rss_mb()
+
+        _print_summary("RAG Pipeline E2E Results", rag_rows, is_baseline=False, normalized=args.normalized)
+
+        if args.baseline:
+            base_out = RESULTS_DIR / f"{eval_path.stem}_baseline.jsonl"
+            try:
+                base_rows = _run_suite(
+                    label="Baseline",
+                    eval_items=eval_items,
+                    out_path=base_out,
+                    pipeline=None,
+                    no_context_prompt=no_ctx_prompt,
+                    provider=provider,
+                    delay_seconds=max(0.0, args.delay),
+                    resume=args.resume,
+                    stop_on_429=args.stop_on_429,
+                )
+            except LLMRateLimitError:
+                return 3
+            _print_summary("No-Context Baseline Results", base_rows, is_baseline=True, normalized=args.normalized)
 
             rag_ans_acc = sum(1 for r in rag_rows if not r["must_refuse"] and r["correct"]) / max(
                 1, sum(1 for r in rag_rows if not r["must_refuse"])

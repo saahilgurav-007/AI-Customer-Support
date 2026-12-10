@@ -37,6 +37,15 @@ class TextChunk:
     text: str
 
 
+def format_chunk_for_embedding(chunk: TextChunk) -> str:
+    """Prepend '<doc title> - <section heading>' for embedding without altering stored chunk text."""
+    if chunk.section and chunk.section != chunk.title:
+        header = f"{chunk.title} - {chunk.section}"
+    else:
+        header = chunk.title
+    return f"{header}\n{chunk.text}"
+
+
 def estimate_tokens(text: str) -> int:
     """Estimate token count (~1.33 tokens per whitespace-delimited word)."""
     words = text.split()

@@ -18,7 +18,7 @@ from app.llm.base import EmbeddingProvider
 from app.llm.gemini import GeminiEmbeddingProvider
 from app.logging_config import setup_logging
 from app.models import DocumentRecord, IndexMeta, utcnow
-from app.rag.chunker import ParsedDocument, TextChunk, chunk_document, parse_front_matter
+from app.rag.chunker import ParsedDocument, TextChunk, chunk_document, format_chunk_for_embedding, parse_front_matter
 from app.rag.safety import scan_document_safety
 from app.rag.vector_store import LocalQdrantVectorStore, VectorStore, VectorStoreLockError
 
@@ -268,10 +268,10 @@ def ingest_corpus(
             dry_run=True,
         )
 
-    # Embed all changed/new chunks in batches
+    # Embed all changed/new chunks in batches (with contextual headers; stored text stays unchanged)
     all_texts: list[str] = []
     for _, chunks in to_index:
-        all_texts.extend(c.text for c in chunks)
+        all_texts.extend(format_chunk_for_embedding(c) for c in chunks)
 
     embedding_calls = 0
     vector_size = meta.vector_size if meta else None

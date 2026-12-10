@@ -124,9 +124,9 @@ class Settings(BaseSettings):
     EMBED_BATCH_DELAY_SECONDS: float = Field(default=0.5, ge=0.0)
     QDRANT_PATH: str = Field(default=str(DEFAULT_DATA_DIR / "qdrant"))
     QDRANT_COLLECTION: str = Field(default="dmax_corpus")
-    RAG_TOP_K: int = Field(default=4, ge=1)
-    # Derived from Tune splits with lexical boost (min tune_ans=0.6809, max tune_ref=0.6463)
-    RAG_FLOOR_SCORE: float = Field(default=0.68, ge=0.0, le=1.0)
+    RAG_TOP_K: int = Field(default=6, ge=1)
+    # Derived from Phase 2C Tune splits (100% tune answerable pass-through, 0/4 colloquial tune must_refuse)
+    RAG_FLOOR_SCORE: float = Field(default=0.65, ge=0.0, le=1.0)
     RAG_LEXICAL_BOOST_PER_TOKEN: float = Field(default=0.03, ge=0.0, le=0.2)
     RAG_LEXICAL_BOOST_CAP: float = Field(default=0.06, ge=0.0, le=0.5)
 

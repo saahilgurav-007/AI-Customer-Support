@@ -340,3 +340,31 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
     def embed_query(self, text: str) -> list[float]:
         vecs = self._embed_batch([text], task_type="RETRIEVAL_QUERY")
         return vecs[0]
+
+    def embed_queries(self, texts: list[str]) -> EmbeddingBatchResult:
+        """Batch-embed search queries using RETRIEVAL_QUERY task type."""
+        if not texts:
+            return EmbeddingBatchResult(
+                vectors=[],
+                vector_size=0,
+                normalized=self._output_dim is not None,
+                api_calls=0,
+            )
+
+        all_vectors: list[list[float]] = []
+        api_calls = 0
+        for start in range(0, len(texts), self._batch_size):
+            if api_calls > 0 and self._batch_delay > 0:
+                time.sleep(self._batch_delay)
+            batch = texts[start : start + self._batch_size]
+            batch_vecs = self._embed_batch(batch, task_type="RETRIEVAL_QUERY")
+            all_vectors.extend(batch_vecs)
+            api_calls += 1
+
+        vector_size = len(all_vectors[0])
+        return EmbeddingBatchResult(
+            vectors=all_vectors,
+            vector_size=vector_size,
+            normalized=self._output_dim is not None,
+            api_calls=api_calls,
+        )

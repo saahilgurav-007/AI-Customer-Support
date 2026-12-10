@@ -101,8 +101,8 @@ class RagPipeline:
         vector_store: VectorStore | None,
         context_system_prompt: str,
         no_context_system_prompt: str,
-        top_k: int = 4,
-        floor_score: float = 0.68,
+        top_k: int = 6,
+        floor_score: float = 0.65,
         lexical_boost_per_token: float = 0.0,
         lexical_boost_cap: float = 0.0,
     ) -> None:

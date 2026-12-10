@@ -51,7 +51,7 @@ def create_app(
         app_name=cfg.APP_NAME,
         company_name=cfg.COMPANY_NAME,
         canary=canary,
-        version="support_v4.md",
+        version="support_v5.md",
     )
 
     provider = llm_provider or GeminiProvider(
