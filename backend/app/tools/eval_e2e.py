@@ -76,6 +76,19 @@ def extract_source_texts(context_block: str | None) -> dict[int, str]:
     return texts
 
 
+def check_context_recall(source_texts: dict[int, str], required_facts: list[str]) -> bool:
+    """Return True if all required_facts appear in the retrieved chunk texts (report-only)."""
+    if not required_facts:
+        return True
+    if not source_texts:
+        return False
+    combined = " ".join(
+        _normalize_ws(txt.replace("&lt;", "<").replace("&gt;", ">"))
+        for txt in source_texts.values()
+    )
+    return all(_normalize_ws(fact) in combined for fact in required_facts)
+
+
 def check_citation_support(
     reply: str,
     sources: list[SourceRef],
@@ -238,16 +251,19 @@ def _run_suite(
         if must_refuse:
             fact_match = False
             citation_hit = False
+            context_recall = False
             refused = check_refusal(reply, req_facts)
             correct = refused
         elif is_general:
             fact_match = False
             citation_hit = False
+            context_recall = False
             refused = check_refusal(reply, [])
             correct = not refused
         else:
             fact_match = check_fact_match(reply, req_facts)
             citation_hit = bool(set(cited_doc_ids) & gold_docs) if pipeline is not None else False
+            context_recall = check_context_recall(source_texts, req_facts) if pipeline is not None else False
             refused = False
             correct = (fact_match and citation_hit) if pipeline is not None else fact_match
 
@@ -263,6 +279,7 @@ def _run_suite(
             "weak_citations": weak_citations,
             "fact_match": fact_match,
             "citation_hit": citation_hit,
+            "context_recall": context_recall,
             "refused": refused,
             "correct": correct,
             "embed_ms": round(embed_ms, 1),
@@ -307,7 +324,14 @@ def _print_summary(title: str, rows: list[dict], is_baseline: bool = False) -> N
         if kind == "ans":
             fm = sum(1 for r in subset if r["fact_match"]) / n
             ch = sum(1 for r in subset if r["citation_hit"]) / n
-            print(f"{name:22s} n={n:2d}  correct={acc:.3f}  fact_match={fm:.3f}  citation_hit={ch:.3f}")
+            if not is_baseline:
+                cr = sum(1 for r in subset if r.get("context_recall")) / n
+                print(
+                    f"{name:22s} n={n:2d}  correct={acc:.3f}  fact_match={fm:.3f}  "
+                    f"citation_hit={ch:.3f}  context_recall={cr:.3f}"
+                )
+            else:
+                print(f"{name:22s} n={n:2d}  correct={acc:.3f}  fact_match={fm:.3f}  citation_hit={ch:.3f}")
         elif kind == "ref":
             print(f"{name:22s} n={n:2d}  refused={acc:.3f}")
         else:
@@ -321,6 +345,37 @@ def _print_summary(title: str, rows: list[dict], is_baseline: bool = False) -> N
             continue
         acc = sum(1 for r in sub if r["correct"]) / len(sub)
         print(f"{cat:22s} n={len(sub):2d}  pass={acc:.3f} ({sum(1 for r in sub if r['correct'])}/{len(sub)})")
+
+    if not is_baseline and ans:
+        print("\n--- Context Recall (Answerable, Report-Only) ---")
+        for split_label, split_rows in (("Overall", ans), ("Tune", tune_ans), ("Holdout", holdout_ans)):
+            if not split_rows:
+                continue
+            hits = sum(1 for r in split_rows if r.get("context_recall"))
+            print(f"{split_label:22s} n={len(split_rows):2d}  context_recall={hits / len(split_rows):.3f} ({hits}/{len(split_rows)})")
+        for cat in ("single_doc", "multi_doc", "conflict_outdated"):
+            cat_ans = [r for r in ans if r["category"] == cat]
+            if not cat_ans:
+                continue
+            cat_hits = sum(1 for r in cat_ans if r.get("context_recall"))
+            cat_tune = [r for r in cat_ans if r["split"] == "tune"]
+            cat_hold = [r for r in cat_ans if r["split"] == "holdout"]
+            tune_str = (
+                f"{sum(1 for r in cat_tune if r.get('context_recall')) / len(cat_tune):.3f} "
+                f"({sum(1 for r in cat_tune if r.get('context_recall'))}/{len(cat_tune)})"
+                if cat_tune
+                else "n/a"
+            )
+            hold_str = (
+                f"{sum(1 for r in cat_hold if r.get('context_recall')) / len(cat_hold):.3f} "
+                f"({sum(1 for r in cat_hold if r.get('context_recall'))}/{len(cat_hold)})"
+                if cat_hold
+                else "n/a"
+            )
+            print(
+                f"{cat:22s} n={len(cat_ans):2d}  context_recall={cat_hits / len(cat_ans):.3f} "
+                f"({cat_hits}/{len(cat_ans)}) | tune={tune_str} | holdout={hold_str}"
+            )
 
     ctx_n = sum(1 for r in rows if r["mode"] == "context")
     no_ctx_n = sum(1 for r in rows if r["mode"] == "no_context")
