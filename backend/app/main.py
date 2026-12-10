@@ -19,7 +19,7 @@ from app.logging_config import request_id_var, setup_logging
 from app.prompts import load_system_prompt
 from app.rag.pipeline import RagPipeline
 from app.rag.vector_store import LocalQdrantVectorStore, VectorStoreLockError
-from app.routers import chat, health, session
+from app.routers import chat, health, session, store
 from app.security import generate_canary, register_secret, sanitize_error_text
 from app.traffic import TrafficController
 
@@ -57,7 +57,7 @@ def create_app(
         app_name=cfg.APP_NAME,
         company_name=cfg.COMPANY_NAME,
         canary=canary,
-        version="support_v6.md",
+        version="support_v7.md",
     )
     system_prompt = unified_system_prompt if cfg.PROMPT_MODE == "unified" else no_context_system_prompt
 
@@ -201,6 +201,7 @@ def create_app(
     app.include_router(health.router)
     app.include_router(session.router)
     app.include_router(chat.router)
+    app.include_router(store.router)
 
     return app
 

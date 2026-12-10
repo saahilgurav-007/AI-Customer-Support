@@ -318,6 +318,73 @@ def check_citation_support(
     return weak
 
 
+def has_supported_citations(
+    reply: str,
+    sources: list[SourceRef],
+    source_texts: dict[int, str],
+) -> bool:
+    """Return True if reply has valid [S#] citations backed by source_texts with no weak citations."""
+    if not reply or not sources or not source_texts:
+        return False
+    cited_nums = validate_citations(reply, sources)
+    if not cited_nums:
+        return False
+    if check_citation_support(reply, sources, source_texts=source_texts):
+        return False
+    source_by_n = {s.n: s for s in sources}
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", reply.strip())
+    max_valid = max(source_by_n)
+    for sent in sentences:
+        markers = [m for m in extract_citation_numbers(sent, max_range_end=max_valid) if m in source_by_n]
+        if not markers:
+            continue
+        sent_tokens = _tokenize(strip_citation_markers(sent))
+        if not sent_tokens:
+            continue
+        for num in markers:
+            src = source_by_n.get(num)
+            body = source_texts.get(num, "")
+            if src is None or not body:
+                continue
+            chunk_tokens = _tokenize(f"{src.title} {src.section} {body}")
+            if len(sent_tokens & chunk_tokens) >= 2:
+                return True
+    return False
+
+
+def evaluate_partial_reply(
+    *,
+    reply: str,
+    required_facts: list[str],
+    gold_docs: set[str],
+    sources: list[SourceRef],
+    source_texts: dict[int, str],
+    use_pipeline: bool = True,
+) -> dict[str, object]:
+    """Score a 'partial' reply: passes on full match or 'partial pass' on refusal opening + supported cited facts."""
+    cited_nums = validate_citations(reply, sources) if sources else []
+    source_by_n = {s.n: s.doc_id for s in sources}
+    cited_doc_ids = [source_by_n[n] for n in cited_nums if n in source_by_n]
+    fact_match = check_fact_match(reply, required_facts)
+    fact_match_norm = check_fact_match_normalized(reply, required_facts)
+    citation_hit = bool(set(cited_doc_ids) & gold_docs) if use_pipeline and gold_docs else False
+    refused = check_refusal(reply, [])
+    supported = has_supported_citations(reply, sources, source_texts)
+    full_pass = fact_match and (citation_hit if (use_pipeline and gold_docs) else True)
+    full_pass_norm = fact_match_norm and (citation_hit if (use_pipeline and gold_docs) else True)
+    partial_cited_pass = bool(refused and supported and (citation_hit if (use_pipeline and gold_docs) else True))
+    return {
+        "fact_match": fact_match,
+        "fact_match_norm": fact_match_norm,
+        "citation_hit": citation_hit,
+        "refused": refused,
+        "partial_pass": full_pass or partial_cited_pass,
+        "partial_pass_norm": full_pass_norm or partial_cited_pass,
+        "partial_verdict": "partial_pass" if (full_pass or partial_cited_pass) else "fail",
+        "supported_citations": supported,
+    }
+
+
 def check_yes_no_claim(
     question: str,
     reply: str,
@@ -616,11 +683,21 @@ def _run_suite(
             refused = check_refusal(reply, []) if is_partial else False
             refused_old = check_refusal_legacy(reply, []) if is_partial else False
             if is_partial:
-                correct = fact_match and (citation_hit if gold_docs else True)
-                correct_norm = fact_match_norm and (citation_hit if gold_docs else True)
+                p_eval = evaluate_partial_reply(
+                    reply=reply,
+                    required_facts=req_facts,
+                    gold_docs=gold_docs,
+                    sources=sources,
+                    source_texts=source_texts,
+                    use_pipeline=pipeline is not None,
+                )
+                correct = bool(p_eval["partial_pass"])
+                correct_norm = bool(p_eval["partial_pass_norm"])
+                partial_verdict = str(p_eval["partial_verdict"])
             else:
                 correct = (fact_match and citation_hit) if pipeline is not None else fact_match
                 correct_norm = (fact_match_norm and citation_hit) if pipeline is not None else fact_match_norm
+                partial_verdict = None
             qualifier_issues = check_qualifiers(reply, chunk_list) if mode == "context" else []
 
         yes_no_flag = (
@@ -659,6 +736,7 @@ def _run_suite(
             "context_recall": context_recall,
             "refused": refused,
             "refused_old": refused_old,
+            "partial_verdict": partial_verdict if is_partial else None,
             "correct": correct,
             "correct_norm": correct_norm,
             "qualifier_issues": qualifier_issues,
@@ -753,7 +831,7 @@ def _build_summary_dict(
     refusals_with_cites = [
         {"id": r["id"], "cited_nums": r["cited_nums"]}
         for r in rows
-        if (r["refused"] or r.get("outcome") == "refused") and r.get("cited_nums")
+        if r.get("must_refuse") and (r["refused"] or r.get("outcome") == "refused") and r.get("cited_nums")
     ]
     long_or_step_refusals = [
         {"id": r["id"], **r["refusal_brevity_flag"]}

@@ -21,6 +21,8 @@ from app.llm.base import (
     LLMSafetyBlockedError,
     LLMTimeoutOrNetworkError,
     StreamChunk,
+    ToolCallRequest,
+    ToolSpec,
     UsageInfo,
 )
 from app.security import register_secret, sanitize_error_text
@@ -84,6 +86,8 @@ class GeminiProvider(LLMProvider):
         max_retries: int = 3,
         base_backoff: float = 1.0,
         timeout_seconds: float = 30.0,
+        stall_timeout_seconds: float = 30.0,
+        total_timeout_seconds: float = 90.0,
     ) -> None:
         register_secret(api_key)
         self._api_key = api_key
@@ -92,25 +96,69 @@ class GeminiProvider(LLMProvider):
         self._max_retries = max_retries
         self._base_backoff = base_backoff
         self._timeout_seconds = timeout_seconds
+        self._stall_timeout_seconds = max(0.001, float(stall_timeout_seconds))
+        self._total_timeout_seconds = max(0.001, float(total_timeout_seconds))
 
     async def stream_chat(
         self,
         system: str,
         messages: list[ChatMessage],
+        tools: list[ToolSpec] | None = None,
     ) -> AsyncIterator[StreamChunk]:
         contents: list[types.Content] = []
         for msg in messages:
-            role = "user" if msg.role == "user" else "model"
+            if msg.role == "tool":
+                resp_parts = [
+                    types.Part.from_function_response(
+                        name=tr.name,
+                        response=tr.response,
+                        id=tr.call_id,
+                    )
+                    for tr in msg.tool_results
+                ]
+                if resp_parts:
+                    contents.append(types.Content(role="user", parts=resp_parts))
+                continue
+
+            if msg.role == "assistant":
+                parts: list[types.Part] = []
+                if msg.content:
+                    parts.append(types.Part.from_text(text=msg.content))
+                for tc in msg.tool_calls:
+                    if isinstance(tc.raw_part, types.Part):
+                        parts.append(tc.raw_part)
+                    else:
+                        parts.append(types.Part.from_function_call(name=tc.name, args=tc.args))
+                if not parts:
+                    parts.append(types.Part.from_text(text=""))
+                contents.append(types.Content(role="model", parts=parts))
+                continue
+
             contents.append(
                 types.Content(
-                    role=role,
+                    role="user",
                     parts=[types.Part.from_text(text=msg.content)],
                 )
             )
 
-        config = types.GenerateContentConfig(
-            system_instruction=system,
-        )
+        if tools:
+            decls = [
+                types.FunctionDeclaration(
+                    name=t.name,
+                    description=t.description,
+                    parameters_json_schema=t.parameters_json_schema,
+                )
+                for t in tools
+            ]
+            config = types.GenerateContentConfig(
+                system_instruction=system,
+                tools=[types.Tool(function_declarations=decls)],
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            )
+        else:
+            config = types.GenerateContentConfig(
+                system_instruction=system,
+            )
 
         attempt = 0
         while True:
@@ -165,9 +213,33 @@ class GeminiProvider(LLMProvider):
         emitted_text = False
         last_usage: UsageInfo | None = None
         blocked_reason: str | None = None
+        collected_tool_calls: list[ToolCallRequest] = []
+        stream_start = time.monotonic()
+        stream_iter = stream.__aiter__()
 
         try:
-            async for chunk in stream:
+            while True:
+                elapsed = time.monotonic() - stream_start
+                remaining_total = self._total_timeout_seconds - elapsed
+                if remaining_total <= 0:
+                    raise TimeoutError(
+                        f"Gemini stream exceeded total timeout ({self._total_timeout_seconds:g}s)"
+                    )
+                wait_timeout = min(self._stall_timeout_seconds, remaining_total)
+                try:
+                    chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=wait_timeout)
+                except StopAsyncIteration:
+                    break
+                except (asyncio.TimeoutError, TimeoutError):
+                    now_elapsed = time.monotonic() - stream_start
+                    if now_elapsed >= self._total_timeout_seconds or remaining_total <= self._stall_timeout_seconds:
+                        raise TimeoutError(
+                            f"Gemini stream exceeded total timeout ({self._total_timeout_seconds:g}s)"
+                        ) from None
+                    raise TimeoutError(
+                        f"Gemini stream stalled (no chunk for {self._stall_timeout_seconds:g}s)"
+                    ) from None
+
                 usage_meta = getattr(chunk, "usage_metadata", None)
                 if usage_meta is not None:
                     in_tok = getattr(usage_meta, "prompt_token_count", None)
@@ -176,17 +248,43 @@ class GeminiProvider(LLMProvider):
                         last_usage = UsageInfo(input_tokens=in_tok, output_tokens=out_tok)
 
                 candidates = getattr(chunk, "candidates", None) or []
+                handled_parts = False
                 for cand in candidates:
                     finish_reason = getattr(cand, "finish_reason", None)
                     if finish_reason is not None:
                         reason_str = str(finish_reason).split(".")[-1].upper()
                         if reason_str in _BLOCKED_FINISH_REASONS:
                             blocked_reason = reason_str
+                    content_obj = getattr(cand, "content", None)
+                    parts = getattr(content_obj, "parts", None)
+                    if parts:
+                        handled_parts = True
+                        for part in parts:
+                            fc = getattr(part, "function_call", None)
+                            if fc is not None:
+                                fc_name = str(getattr(fc, "name", "") or "")
+                                fc_args = dict(getattr(fc, "args", None) or {})
+                                fc_id = getattr(fc, "id", None)
+                                collected_tool_calls.append(
+                                    ToolCallRequest(
+                                        id=fc_id,
+                                        name=fc_name,
+                                        args=fc_args,
+                                        raw_part=part,
+                                    )
+                                )
+                                continue
+                            part_text = getattr(part, "text", None)
+                            is_thought = bool(getattr(part, "thought", False))
+                            if isinstance(part_text, str) and part_text and not is_thought:
+                                emitted_text = True
+                                yield StreamChunk(delta=part_text)
 
-                text = getattr(chunk, "text", None)
-                if text:
-                    emitted_text = True
-                    yield StreamChunk(delta=text)
+                if not handled_parts:
+                    text = getattr(chunk, "text", None)
+                    if text:
+                        emitted_text = True
+                        yield StreamChunk(delta=text)
         except Exception as exc:
             if is_auth_error(exc):
                 raise LLMAuthError(
@@ -206,9 +304,25 @@ class GeminiProvider(LLMProvider):
             raise LLMTimeoutOrNetworkError(
                 sanitize_error_text(f"Gemini stream error: {exc}", (self._api_key,))
             ) from None
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if callable(aclose):
+                try:
+                    await aclose()
+                except Exception:
+                    pass
 
         if blocked_reason is not None:
             raise LLMSafetyBlockedError(reason=blocked_reason)
+
+        if collected_tool_calls:
+            yield StreamChunk(
+                delta="",
+                usage=last_usage,
+                done=True,
+                tool_calls=tuple(collected_tool_calls),
+            )
+            return
 
         if not emitted_text:
             raise LLMSafetyBlockedError(reason="empty_response")

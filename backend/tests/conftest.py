@@ -11,7 +11,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 
 from app.config import Settings
-from app.llm.base import ChatMessage, LLMProvider, StreamChunk, UsageInfo
+from app.llm.base import ChatMessage, LLMProvider, StreamChunk, ToolCallRequest, ToolSpec, UsageInfo
 from app.main import create_app
 
 
@@ -20,6 +20,8 @@ class MockLLMProvider(LLMProvider):
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, list[ChatMessage]]] = []
+        self.tool_calls_received: list[list[ToolSpec] | None] = []
+        self.scripted_rounds: list[list[StreamChunk]] = []
         self.next_behavior = "happy"  # happy | raise_rate_limit | raise_safety | raise_timeout | partial_drop | leak_canary | leak_prompt
         self.chunks_to_emit = ["Hello! ", "I am ", "DMax Assistant."]
         self.usage = UsageInfo(input_tokens=20, output_tokens=10)
@@ -28,8 +30,16 @@ class MockLLMProvider(LLMProvider):
         self,
         system: str,
         messages: list[ChatMessage],
+        tools: list[ToolSpec] | None = None,
     ) -> AsyncIterator[StreamChunk]:
         self.calls.append((system, list(messages)))
+        self.tool_calls_received.append(list(tools) if tools is not None else None)
+
+        if self.scripted_rounds:
+            round_chunks = self.scripted_rounds.pop(0)
+            for ch in round_chunks:
+                yield ch
+            return
 
         if self.next_behavior == "raise_rate_limit":
             from app.llm.base import LLMRateLimitError

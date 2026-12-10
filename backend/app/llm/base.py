@@ -5,13 +5,37 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    name: str
+    description: str
+    parameters_json_schema: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallRequest:
+    id: str | None
+    name: str
+    args: dict[str, Any]
+    raw_part: Any = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallResult:
+    call_id: str | None
+    name: str
+    response: dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
 class ChatMessage:
-    role: Literal["user", "assistant"]
-    content: str
+    role: Literal["user", "assistant", "tool"]
+    content: str = ""
+    tool_calls: tuple[ToolCallRequest, ...] = ()
+    tool_results: tuple[ToolCallResult, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +49,7 @@ class StreamChunk:
     delta: str = ""
     usage: UsageInfo | None = None
     done: bool = False
+    tool_calls: tuple[ToolCallRequest, ...] = ()
 
 
 class LLMError(Exception):
@@ -61,6 +86,7 @@ class LLMProvider(ABC):
         self,
         system: str,
         messages: list[ChatMessage],
+        tools: list[ToolSpec] | None = None,
     ) -> AsyncIterator[StreamChunk]:
         """Stream response chunks and final usage info."""
         raise NotImplementedError

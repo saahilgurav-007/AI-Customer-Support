@@ -12,7 +12,8 @@ REFUSAL_RE = re.compile(
     r"not available|not in (?:the|my) (?:context|documentation|records)|"
     r"not in [a-z0-9_-]+(?:'s)? help(?: information)?|"
     r"(?:isn't|is not) covered in [a-z0-9_-]+(?:'s)? help|"
-    r"couldn't find|could not find|didn't find|did not find|"
+    r"couldn't (?:quite )?find|could not find|didn't find|did not find|"
+    r"not (?:found|covered) in|no (?:information|details) (?:on|about)|"
     r"i'm sorry, i couldn't)\b",
     re.I,
 )
@@ -35,7 +36,7 @@ _CLARIFY_RE = re.compile(
 )
 
 _REDACTION_MARKER_RE = re.compile(
-    r"\[REDACTED_(?:EMAIL|PHONE|CARD|SECRET|API_KEY)\]",
+    r"\[REDACTED_(?:EMAIL|PHONE|CARD|SECRET|API_KEY|PIN)\]",
     re.I,
 )
 

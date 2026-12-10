@@ -147,14 +147,122 @@ _PHONE_RE = re.compile(
     r")(?!\w)"
 )
 
+# Digit runs following credential words (pin/otp/cvv/password) typed in chat
+_CREDENTIAL_DIGITS_RE = re.compile(
+    r"\b(pin|otp|cvv|cvc|passcode|password)\b(\s*(?:code|number|no\.?|num)?\s*(?:is|:|=|#|-)?\s*)(\d(?:[\d -]{1,18}\d|\d{2,11}))",
+    re.I,
+)
+
 
 def redact_pii(text: str) -> str:
-    """Redact secrets, emails, card-like digit runs, and phone numbers before storage/logging."""
+    """Redact secrets, emails, card-like digit runs, phone numbers, and PIN/OTP/CVV/password digit runs."""
     result = redact_secrets(text)
     result = _EMAIL_RE.sub("[REDACTED_EMAIL]", result)
     result = _CARD_RE.sub("[REDACTED_CARD]", result)
     result = _PHONE_RE.sub("[REDACTED_PHONE]", result)
+    result = _CREDENTIAL_DIGITS_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED_PIN]", result)
     return result
+
+
+# --- Order PIN Hashing (stdlib scrypt + constant-time compare) ---
+
+
+def hash_pin(pin: str, salt_hex: str | None = None) -> tuple[str, str]:
+    """Hash a 6-digit PIN with stdlib scrypt and a 16-byte salt; returns (hash_hex, salt_hex)."""
+    salt_bytes = bytes.fromhex(salt_hex) if salt_hex is not None else secrets.token_bytes(16)
+    dk = hashlib.scrypt(pin.encode("utf-8"), salt=salt_bytes, n=16384, r=8, p=1, dklen=32)
+    return dk.hex(), salt_bytes.hex()
+
+
+def verify_pin(pin: str, pin_hash_hex: str, pin_salt_hex: str) -> bool:
+    """Constant-time verification of a PIN against stored scrypt hash and salt."""
+    if not pin or not pin_hash_hex or not pin_salt_hex:
+        return False
+    try:
+        computed_hex, _ = hash_pin(pin, salt_hex=pin_salt_hex)
+    except ValueError:
+        return False
+    return hmac.compare_digest(computed_hex, pin_hash_hex)
+
+
+def hash_ip(ip_addr: str, secret: str) -> str:
+    """One-way HMAC-SHA256 hash of client IP for verification attempt tracking without raw IP storage."""
+    return hmac.new(secret.encode("utf-8"), (ip_addr or "unknown").encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+# --- Signed Action Confirmation Tokens ---
+
+
+class ActionTokenError(Exception):
+    """Raised when an action confirmation token is missing, malformed, tampered, wrong session, or expired."""
+
+
+@dataclass(frozen=True, slots=True)
+class ActionTokenClaims:
+    token_id: str
+    session_id: str
+    action: str
+    exp: int
+
+
+def issue_action_token(
+    *,
+    token_id: str,
+    session_id: str,
+    action: str,
+    expires_at: datetime,
+    secret: str,
+) -> str:
+    payload = {
+        "tid": token_id,
+        "sid": session_id,
+        "act": action,
+        "exp": int(expires_at.timestamp()),
+    }
+    payload_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    payload_b64 = _b64url_encode(payload_bytes)
+    sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
+    return f"{payload_b64}.{_b64url_encode(sig)}"
+
+
+def verify_action_token(
+    token: str,
+    *,
+    expected_session_id: str,
+    secret: str,
+    now: datetime | None = None,
+) -> ActionTokenClaims:
+    if not token or "." not in token:
+        raise ActionTokenError("Invalid action token")
+    parts = token.split(".")
+    if len(parts) != 2:
+        raise ActionTokenError("Malformed action token")
+    payload_b64, sig_b64 = parts
+    expected_sig = hmac.new(
+        secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256
+    ).digest()
+    try:
+        actual_sig = _b64url_decode(sig_b64)
+    except Exception as exc:
+        raise ActionTokenError("Malformed action signature") from exc
+    if not hmac.compare_digest(expected_sig, actual_sig):
+        raise ActionTokenError("Invalid action token signature")
+    try:
+        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        tid = str(payload["tid"])
+        sid = str(payload["sid"])
+        act = str(payload["act"])
+        exp = int(payload["exp"])
+    except Exception as exc:
+        raise ActionTokenError("Malformed action token payload") from exc
+    if not tid or not sid or not act:
+        raise ActionTokenError("Incomplete action token payload")
+    if not hmac.compare_digest(sid, expected_session_id):
+        raise ActionTokenError("Action token does not belong to this session")
+    current_ts = int((now or datetime.now(timezone.utc)).timestamp())
+    if current_ts >= exp:
+        raise ActionTokenError("Action token expired")
+    return ActionTokenClaims(token_id=tid, session_id=sid, action=act, exp=exp)
 
 
 # --- Injection Flagging & Delimiter Wrapping ---

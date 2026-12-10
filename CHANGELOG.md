@@ -1,5 +1,14 @@
 # Changelog
 
+## Phase 3A (2026-12-11)
+
+- **Step 0 Evidence & Decision**: Benchmarked interleaved HTTP latency (`PROMPT_MODE=two_mode` vs `unified`: median TTFT `1829.4 ms` vs `1810.1 ms`, ratio `0.989x`, kept `PROMPT_MODE=unified`), re-ran the Phase 2B poisoned-document injection test under `unified` (`7/7` refused, `0` canary leaks), and audited saved `Yes` openings (`c05`, `c24`, `h08`, `h18`).
+- **Provider Hardening, Refusal Detector & Partial Rubric**: Enforced 30 s per-chunk stall timeout and 90 s total stream timeout in `GeminiProvider`, saving partial replies and emitting `provider_error` on timeout; expanded `REFUSAL_RE` (fixing `c32`); added `'partial pass'` scoring for refusal-opened partial answers with supported citations and scoped `refusals_carrying_citations` warnings to `must_refuse`.
+- **Synthetic Store Data (Alembic 0006 & `seed_data`)**: Added `products`, `orders`, `order_items`, `tickets`, `pending_actions`, `order_verifications`, and `verification_attempts`; seeded 14 products (8 corpus SKUs/prices/names matched identically + 6 accessories) and 40 orders across all 7 statuses with salted `hashlib.scrypt` 6-digit PINs (`docs/DEMO_DATA.md`).
+- **Allowlisted Tools, Verification & Action Endpoints**: Added `check_stock`, `get_order_status` (session-verified only), and `create_support_ticket` (creates signed single-use 10-minute `pending_action`), intent-gated tool attachment, 2-round cap, 5 s tool timeout, untrusted-data wrapping, `/api/orders/verify` (5 attempts/15 min per session, 10 failures/h per order, constant-time compare + jitter), `/api/actions/confirm` & `/cancel` (max 3 tickets/session/h), extended PIN/OTP/CVV/password redaction, and SSE events (`needs_verification`, `pending_action`, `tool_status`, `handoff`).
+- **Deterministic Handoff & Prompt v7**: Added `app/handoff.py` (no LLM call; safety guidance from retrieval first, legal, payment, account change, explicit human, lockout, and 2x deflection), `python -m app.tools.tickets` admin CLI, and `backend/prompts/support_v7.md`.
+- **Docs & Tests**: Updated `docs/ARCHITECTURE.md`, added `docs/SECURITY.md` and `docs/DATABASE_SCHEMA.md`, added 30-case `eval/dmax_eval_tools_dev_v1.json` (`30/30` passed) and Phase 3A hardening/security tests (`104 passed, 1 skipped`).
+
 ## Phase 1 (2026-12-06)
 
 - **Backend Foundation**: FastAPI app factory, `pydantic-settings` configuration (`GEMINI_MODEL` required with no default), structured JSON logging with `request_id` to console and rotating `logs/app.log`, CORS restricted to `ALLOWED_ORIGINS`.

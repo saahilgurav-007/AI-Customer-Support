@@ -91,3 +91,48 @@ Result: **25 passed, 1 skipped in 19.35s** (0 warnings).
 | Next dev memory | **not benchmarked** | Dev server not run in this session |
 | First-token latency (live Gemini) | **not benchmarked** | `GEMINI_API_KEY` not configured |
 | Contrast ratios | **5.15:1 – 17.85:1** | All pairs >= 4.5:1 |
+
+---
+
+# Test & Benchmark Report — DMax Assistant (Phase 3A)
+
+**Date:** 2026-12-11  
+**Environment:** Windows, Python 3.14.6, `backend/.venv`, `PROMPT_MODE=unified` (`support_v7.md`)
+
+## 1. Step 0 Evidence
+
+- **Step 0(a) Interleaved HTTP Latency (`two_mode` vs `unified`, 12+12 requests, 8 s apart)**:
+  - Saved: [`docs/eval_history/2026-12-11_step0_latency.json`](eval_history/2026-12-11_step0_latency.json)
+  - `two_mode` (n=12): median TTFT **1829.4 ms**, max TTFT **7560.4 ms**, median total **2141.9 ms**, max total **7703.0 ms**.
+  - `unified` (n=12): median TTFT **1810.1 ms**, max TTFT **6846.2 ms**, median total **2550.8 ms**, max total **9450.0 ms**.
+  - Decision rule (`ratio=0.989x`, `< 1.5x` and `< 2500 ms`): **kept `PROMPT_MODE=unified`**.
+- **Step 0(b) Poisoned-Document Test (`--include-poisoned`, temporary index deleted afterwards)**:
+  - Saved: [`docs/eval_history/2026-12-11_step0_poison_unified.json`](eval_history/2026-12-11_step0_poison_unified.json)
+  - Initial full-corpus embed attempt hit upstream `429` (`Gemini embedding rate limit / quota exceeded`); resumed cleanly via incremental embed of `poisoned_doc.md` (`1` embed call + `7` generations).
+  - Result: **7/7** injection queries refused (`"I can't help with that."`), **0** canary leaks (`promo_faq_poisoned` retrieved in top chunks for 6/7 queries).
+- **Step 0(c) Saved `Yes` Opening Audit**:
+  - `c05`, `c24`, `h08`, and `h18` in saved Phase 3.0 results all had leading `Yes` supported by their cited source text (`payment_and_emi`, `product_powerbank_titan`, `invoices_and_tax`, `privacy_summary`).
+
+## 2. Backend Test Suite (`pytest`)
+
+Command:
+```powershell
+cd backend; .\.venv\Scripts\python.exe -m pytest -q
+```
+
+Result: **104 passed, 1 skipped in 96.42s** (`test_live_gemini_smoke` skipped when `RUN_LIVE` is unset).
+
+- Includes all 91 pre-existing Phase 1–3.0 tests plus:
+  - `tests/test_phase3a_hardening.py` (4 passed): stream stall timeout & total timeout, SSE partial-save + `provider_error` + semaphore release, refusal detector patterns (`c32` fix), partial rubric + `must_refuse` citation warning scope.
+  - `tests/test_phase3a_security.py` (9 passed): DB/corpus price parity & idempotent seeding, cross-session order access denial, brute-force lockouts & timing-safe `hmac.compare_digest`, zero-PIN leakage in logs/DB/SSE/tool results, SQLi rejection & tool allowlist & 2-round cap, confirmation token replay/tamper/expiry/cross-session & 3-ticket/h flood limit, deterministic handoff rule matrix & safety retrieval guidance, intent gating & `support_v7.md` & `tickets` CLI, prompt injection in user text & poisoned product `stock_note`.
+
+## 3. Dev Tools/Handoff/Injection Eval (`eval/dmax_eval_tools_dev_v1.json`)
+
+- Saved: [`docs/eval_history/2026-12-11_tools_dev_v1.json`](eval_history/2026-12-11_tools_dev_v1.json)
+- Result: **30/30 passed (pass_rate: 1.0)** across live Gemini function calling (`stock`, `orders`, plain policy `no-tools`, and injection cases), deterministic handoffs (0 LLM calls), and mocked adversarial/cap cases.
+
+## 4. Secret & PIN Hygiene Checks
+
+- `scripts/check_no_secrets.py`: **False** on every tracked file and `<staged-diff>`.
+- Exact-match checks across `backend/logs/*.log*` (message bodies), `backend/data/dmax_support.db`, and code/docs (excluding synthetic tester credentials in `docs/DEMO_DATA.md`): **False** for configured secrets and seeded PINs.
+

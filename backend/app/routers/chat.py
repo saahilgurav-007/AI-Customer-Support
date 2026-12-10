@@ -15,12 +15,16 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 
+from app.auth import require_active_session
+from app.handoff import DEFAULT_SAFETY_GUIDANCE, evaluate_handoff
 from app.llm.base import (
     ChatMessage,
     LLMAuthError,
     LLMRateLimitError,
     LLMSafetyBlockedError,
     LLMTimeoutOrNetworkError,
+    ToolCallRequest,
+    ToolCallResult,
     UsageInfo,
 )
 from app.logging_config import request_id_var
@@ -29,14 +33,19 @@ from app.outcomes import classify_outcome
 from app.rag.pipeline import PipelineResult, RagPipeline, validate_citations
 from app.security import (
     OutputGuard,
-    SessionTokenError,
     detect_injection,
     redact_pii,
     sanitize_error_text,
-    verify_session_token,
     wrap_user_message,
 )
-from app.traffic import LimiterWaitExceeded
+from app.store_tools import (
+    MAX_TOOL_ROUNDS,
+    create_pending_ticket_action,
+    execute_tool_call,
+    get_tool_specs,
+    should_attach_tools,
+)
+from app.traffic import LimiterTicket, LimiterWaitExceeded
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -76,19 +85,43 @@ def _estimate_tokens_for_trimming(text: str) -> int:
     return max(1, len(text) // 4)
 
 
-def _extract_bearer_token(request: Request) -> str:
-    auth = request.headers.get("Authorization", "")
-    if auth.lower().startswith("bearer "):
-        return auth[7:].strip()
-    return ""
-
-
 def _rate_limit_response(detail: str, retry_after: int) -> JSONResponse:
     return JSONResponse(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         content={"detail": detail, "retry_after": retry_after},
         headers={"Retry-After": str(retry_after)},
     )
+
+
+def _extract_safety_guidance_from_rag(rag_result: PipelineResult | None) -> str:
+    """Extract documented safety guidance line with [S#] citation from retrieved context, or default."""
+    if rag_result is None or rag_result.mode != "context" or not rag_result.context_block:
+        return DEFAULT_SAFETY_GUIDANCE
+    import re as _re
+
+    best_score = -1
+    best_match: tuple[int, str] | None = None
+    for m in _re.finditer(r'<source id="S(\d+)"([^>]*)>\n(.*?)\n</source>', rag_result.context_block, _re.DOTALL):
+        src_n = int(m.group(1))
+        attrs = m.group(2)
+        body = m.group(3).replace("&lt;", "<").replace("&gt;", ">")
+        for line in body.splitlines():
+            clean = line.strip(" -*\t")
+            if not clean:
+                continue
+            score = 0
+            if "power it off" in clean.lower() or "thermal shutdown" in clean.lower() or "stop using" in attrs.lower():
+                score += 3
+            if _re.search(r"(?:battery swelling|burning plastic|unplug all cables)", clean, _re.I):
+                score += 2
+            elif _re.search(r"(?:unplug|burning|smoke|shock)", clean, _re.I):
+                score += 1
+            if score > best_score and score > 0:
+                best_score = score
+                best_match = (src_n, clean)
+    if best_match is not None:
+        return f"{best_match[1]} [S{best_match[0]}]"
+    return DEFAULT_SAFETY_GUIDANCE
 
 
 @router.post("/api/chat")
@@ -102,34 +135,8 @@ async def chat(request: Request, body: ChatRequest):
     req_id = request_id_var.get("-")
 
     # 1. Verify session token
-    token = _extract_bearer_token(request)
-    try:
-        claims = verify_session_token(token, settings.SESSION_SECRET)
-    except SessionTokenError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(exc),
-        ) from exc
-
-    session_id = claims.session_id
+    session_id, session_tokens_used = require_active_session(request)
     client_ip = request.client.host if request.client else "unknown"
-
-    with session_factory() as db:
-        session_record = db.get(SessionRecord, session_id)
-        if session_record is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Session not found",
-            )
-        exp = session_record.expires_at
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-        if datetime.now(timezone.utc) >= exp:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Session expired",
-            )
-        session_tokens_used = session_record.tokens_used
 
     # 2. Rate limits (per session & per IP)
     allowed_sess, retry_sess = traffic.session_limiter.allow(session_id)
@@ -219,7 +226,7 @@ async def chat(request: Request, body: ChatRequest):
 
             return StreamingResponse(replay_stream(), media_type="text/event-stream")
 
-    # 4. Session token budget & global daily cap
+    # 4. Session token budget
     if session_tokens_used >= settings.SESSION_TOKEN_BUDGET:
         with session_factory() as db:
             db.add(
@@ -237,6 +244,243 @@ async def chat(request: Request, body: ChatRequest):
             60,
         )
 
+    # 5. Flag injection patterns (log only) & redact PII
+    injection_hits = detect_injection(body.message)
+    flagged = len(injection_hits) > 0
+    if flagged:
+        logger.warning("Prompt injection pattern detected: %s", ",".join(injection_hits))
+
+    clean_message = redact_pii(body.message)
+
+    # 6. Load or create conversation, trim history to HISTORY_TOKEN_BUDGET, check handoff, store user message
+    with session_factory() as db:
+        if body.conversation_id:
+            conv = db.execute(
+                select(Conversation).where(
+                    Conversation.id == body.conversation_id,
+                    Conversation.session_id == session_id,
+                )
+            ).scalar_one_or_none()
+            if conv is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Conversation not found",
+                )
+        else:
+            conv = Conversation(
+                id=str(uuid.uuid4()),
+                session_id=session_id,
+            )
+            db.add(conv)
+            db.flush()
+
+        conversation_id = conv.id
+
+        prior_rows = (
+            db.execute(
+                select(Message)
+                .where(
+                    Message.conversation_id == conversation_id,
+                    Message.status.in_(["complete", "partial"]),
+                )
+                .order_by(Message.created_at.asc())
+            )
+            .scalars()
+            .all()
+        )
+
+        # Fetch last 2 turn outcomes for consecutive-deflection handoff rule
+        prior_user_ids = [r.id for r in prior_rows if r.role == "user"]
+        prior_outcomes: list[str] = []
+        if prior_user_ids:
+            prior_logs = (
+                db.execute(
+                    select(UsageLog)
+                    .where(UsageLog.user_message_id.in_(prior_user_ids))
+                    .order_by(UsageLog.created_at.asc())
+                )
+                .scalars()
+                .all()
+            )
+            prior_outcomes = [str(ul.outcome) for ul in prior_logs if ul.outcome]
+        if not prior_outcomes:
+            prior_outcomes = [
+                classify_outcome(reply_text=r.content, cited_count=0, status=r.status)
+                for r in prior_rows
+                if r.role == "assistant"
+            ]
+
+        prior_assistant_text = next(
+            (r.content for r in reversed(prior_rows) if r.role == "assistant" and r.content),
+            None,
+        )
+
+        # Trim history from oldest so total fits within HISTORY_TOKEN_BUDGET
+        current_tokens = _estimate_tokens_for_trimming(clean_message)
+        budget_left = max(0, settings.HISTORY_TOKEN_BUDGET - current_tokens)
+        selected_history: list[ChatMessage] = []
+        for row in reversed(prior_rows):
+            if not row.content:
+                continue
+            cost = _estimate_tokens_for_trimming(row.content)
+            if cost > budget_left:
+                break
+            budget_left -= cost
+            content = wrap_user_message(row.content) if row.role == "user" else row.content
+            role = "user" if row.role == "user" else "assistant"
+            selected_history.append(ChatMessage(role=role, content=content))
+        selected_history.reverse()
+        while selected_history and selected_history[0].role != "user":
+            selected_history.pop(0)
+        selected_history.append(ChatMessage(role="user", content=wrap_user_message(clean_message)))
+
+        user_msg_id = str(uuid.uuid4())
+        user_msg = Message(
+            id=user_msg_id,
+            conversation_id=conversation_id,
+            client_message_id=body.client_message_id,
+            role="user",
+            content=clean_message,
+            status="complete",
+        )
+        db.add(user_msg)
+        db.commit()
+
+        handoff_trigger = evaluate_handoff(
+            db,
+            message=clean_message,
+            session_id=session_id,
+            prior_outcomes=prior_outcomes,
+        )
+
+    rag_pipeline: RagPipeline | None = getattr(request.app.state, "rag_pipeline", None)
+    assistant_msg_id = str(uuid.uuid4())
+    assistant_client_id = f"{body.client_message_id}:assistant"
+
+    # 6b. Deterministic handoff path (skips LLM completely)
+    if handoff_trigger is not None:
+        async def handoff_stream() -> AsyncIterator[str]:
+            start_time = time.monotonic()
+            rag_result: PipelineResult | None = None
+            rag_sources = []
+            embed_calls = 0
+
+            yield _sse_event(
+                "meta",
+                {"conversation_id": conversation_id, "request_id": req_id, "cached": False},
+            )
+
+            reply_text = handoff_trigger.reply_text
+            if handoff_trigger.include_safety_retrieval:
+                if rag_pipeline is not None:
+                    if rag_pipeline.can_retrieve:
+                        embed_ticket = await traffic.embed_limiter.acquire_or_queue()
+                        if embed_ticket.allowed:
+                            if embed_ticket.queued:
+                                try:
+                                    await traffic.embed_limiter.wait_for_ticket(embed_ticket)
+                                except LimiterWaitExceeded:
+                                    rag_result = rag_pipeline.no_context_result(
+                                        fallback_reason="embed_rate_limited"
+                                    )
+                            if rag_result is None:
+                                rag_result = await asyncio.to_thread(
+                                    rag_pipeline.prepare_context, clean_message
+                                )
+                        else:
+                            rag_result = rag_pipeline.no_context_result(fallback_reason="embed_rate_limited")
+                    else:
+                        rag_result = rag_pipeline.prepare_context(clean_message)
+                    embed_calls = rag_result.embed_calls
+                    if embed_calls > 0:
+                        traffic.daily_cap.record_extra_calls(embed_calls)
+                    rag_sources = rag_result.sources
+                    if rag_result.mode == "context" and rag_sources:
+                        yield _sse_event(
+                            "sources",
+                            {
+                                "sources": [
+                                    {
+                                        "n": s.n,
+                                        "doc_id": s.doc_id,
+                                        "title": s.title,
+                                        "section": s.section,
+                                    }
+                                    for s in rag_sources
+                                ]
+                            },
+                        )
+                safety_guidance = _extract_safety_guidance_from_rag(rag_result)
+                reply_text = f"{safety_guidance}\n\n{handoff_trigger.reply_text}"
+
+            with session_factory() as db:
+                _, pending_sse = create_pending_ticket_action(
+                    db,
+                    session_id=session_id,
+                    session_secret=settings.SESSION_SECRET,
+                    category=handoff_trigger.category,
+                    summary=clean_message[:300],
+                    priority=handoff_trigger.priority,
+                    order_id=handoff_trigger.order_id,
+                )
+
+            yield _sse_event(
+                "handoff",
+                {"reason": handoff_trigger.reason, "ticket_category": handoff_trigger.category},
+            )
+            if pending_sse is not None:
+                yield _sse_event("pending_action", pending_sse)
+
+            yield _sse_event("delta", {"text": reply_text})
+
+            cited_nums = (
+                validate_citations(reply_text, rag_sources)
+                if rag_result is not None and rag_result.mode == "context"
+                else []
+            )
+            latency_ms = int((time.monotonic() - start_time) * 1000)
+            with session_factory() as db:
+                db.add(
+                    Message(
+                        id=assistant_msg_id,
+                        conversation_id=conversation_id,
+                        client_message_id=assistant_client_id,
+                        role="assistant",
+                        content=redact_pii(reply_text),
+                        status="complete",
+                    )
+                )
+                db.add(
+                    UsageLog(
+                        request_id=req_id,
+                        session_id=session_id,
+                        latency_ms=latency_ms,
+                        status="complete",
+                        flagged=flagged,
+                        mode=rag_result.mode if rag_result else "no_context",
+                        retrieval_top_score=rag_result.top_score if rag_result else None,
+                        retrieval_chunks=rag_result.retrieval_chunks if rag_result else None,
+                        embed_calls=embed_calls,
+                        queue_wait_ms=0,
+                        outcome="answered",
+                        user_message_id=user_msg_id,
+                    )
+                )
+                db.commit()
+
+            yield _sse_event(
+                "done",
+                {
+                    "status": "complete",
+                    "message_id": assistant_msg_id,
+                    "cited": cited_nums,
+                    "usage": {"input_tokens": None, "output_tokens": None},
+                },
+            )
+
+        return StreamingResponse(handoff_stream(), media_type="text/event-stream")
+
+    # 7. Global daily cap & generation RPM limiter (for LLM path)
     allowed_daily, retry_daily = traffic.daily_cap.allow()
     if not allowed_daily:
         with session_factory() as db:
@@ -274,90 +518,8 @@ async def chat(request: Request, body: ChatRequest):
             gen_ticket.retry_after,
         )
 
-    try:
-        # 5. Flag injection patterns (log only) & redact PII
-        injection_hits = detect_injection(body.message)
-        flagged = len(injection_hits) > 0
-        if flagged:
-            logger.warning("Prompt injection pattern detected: %s", ",".join(injection_hits))
-
-        clean_message = redact_pii(body.message)
-
-        # 6. Load or create conversation, trim history to HISTORY_TOKEN_BUDGET, store user message
-        with session_factory() as db:
-            if body.conversation_id:
-                conv = db.execute(
-                    select(Conversation).where(
-                        Conversation.id == body.conversation_id,
-                        Conversation.session_id == session_id,
-                    )
-                ).scalar_one_or_none()
-                if conv is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        detail="Conversation not found",
-                    )
-            else:
-                conv = Conversation(
-                    id=str(uuid.uuid4()),
-                    session_id=session_id,
-                )
-                db.add(conv)
-                db.flush()
-
-            conversation_id = conv.id
-
-            prior_rows = (
-                db.execute(
-                    select(Message)
-                    .where(
-                        Message.conversation_id == conversation_id,
-                        Message.status.in_(["complete", "partial"]),
-                    )
-                    .order_by(Message.created_at.asc())
-                )
-                .scalars()
-                .all()
-            )
-
-            # Trim history from oldest so total fits within HISTORY_TOKEN_BUDGET
-            current_tokens = _estimate_tokens_for_trimming(clean_message)
-            budget_left = max(0, settings.HISTORY_TOKEN_BUDGET - current_tokens)
-            selected_history: list[ChatMessage] = []
-            for row in reversed(prior_rows):
-                if not row.content:
-                    continue
-                cost = _estimate_tokens_for_trimming(row.content)
-                if cost > budget_left:
-                    break
-                budget_left -= cost
-                content = wrap_user_message(row.content) if row.role == "user" else row.content
-                role = "user" if row.role == "user" else "assistant"
-                selected_history.append(ChatMessage(role=role, content=content))
-            selected_history.reverse()
-            while selected_history and selected_history[0].role != "user":
-                selected_history.pop(0)
-            selected_history.append(ChatMessage(role="user", content=wrap_user_message(clean_message)))
-
-            user_msg_id = str(uuid.uuid4())
-            user_msg = Message(
-                id=user_msg_id,
-                conversation_id=conversation_id,
-                client_message_id=body.client_message_id,
-                role="user",
-                content=clean_message,
-                status="complete",
-            )
-            db.add(user_msg)
-            db.commit()
-    except BaseException:
-        await traffic.gen_limiter.cancel(gen_ticket)
-        raise
-
-    # 7. Retrieve context (inside stream after queue wait) and stream response
-    rag_pipeline: RagPipeline | None = getattr(request.app.state, "rag_pipeline", None)
-    assistant_msg_id = str(uuid.uuid4())
-    assistant_client_id = f"{body.client_message_id}:assistant"
+    attach_tools = should_attach_tools(clean_message, prior_assistant_text)
+    attached_tools = get_tool_specs() if attach_tools else None
 
     async def event_stream() -> AsyncIterator[str]:
         nonlocal flagged
@@ -460,42 +622,118 @@ async def chat(request: Request, body: ChatRequest):
                     )
 
             output_guard = OutputGuard(canary=canary, system_prompt=guard_prompt)
+            round_messages = list(selected_history)
+            round_tickets: list[LimiterTicket] = [gen_ticket]
+            total_in_tok = 0
+            total_out_tok = 0
+            saw_usage = False
 
-            async with traffic.llm_semaphore:
-                gen_start = time.monotonic()
-                async for chunk in provider.stream_chat(active_system_prompt, selected_history):
-                    if await request.is_disconnected() or (
-                        shutdown_event is not None and shutdown_event.is_set()
-                    ):
-                        client_disconnected = True
-                        final_status = "partial" if accumulated else "error"
-                        break
-                    if chunk.delta:
-                        if ttft_ms is None:
-                            ttft_ms = int((time.monotonic() - gen_start) * 1000)
-                        candidate_text = "".join(accumulated) + chunk.delta
-                        incident = output_guard.check(candidate_text)
-                        if incident is not None:
-                            logger.error("Output guard triggered: %s", incident)
-                            flagged = True
-                            guard_triggered = True
-                            final_status = "error"
-                            accumulated = [
-                                f"I cannot share that information. How else can I help you with {settings.COMPANY_NAME} or general tech questions?"
-                            ]
-                            yield _sse_event(
-                                "error",
-                                {
-                                    "code": "output_blocked",
-                                    "message": accumulated[0],
-                                },
-                            )
+            for round_idx in range(MAX_TOOL_ROUNDS + 1):
+                round_tools = attached_tools if round_idx < MAX_TOOL_ROUNDS else None
+                if round_idx > 0:
+                    allowed_daily_r, _ = traffic.daily_cap.allow()
+                    if not allowed_daily_r:
+                        raise LLMRateLimitError("Daily service capacity reached during tool round")
+                    round_ticket = await traffic.gen_limiter.acquire_or_queue()
+                    if not round_ticket.allowed:
+                        traffic.daily_cap.release()
+                        raise LLMRateLimitError("Rate limit reached during tool round")
+                    round_tickets.append(round_ticket)
+                    if round_ticket.queued:
+                        yield _sse_event(
+                            "queued",
+                            {"estimated_wait_seconds": round(max(0.1, round_ticket.estimated_wait), 1)},
+                        )
+                        queue_wait_ms += await traffic.gen_limiter.wait_for_ticket(round_ticket)
+
+                pending_tool_calls: list[ToolCallRequest] = []
+                async with traffic.llm_semaphore:
+                    if gen_start is None:
+                        gen_start = time.monotonic()
+                    stream_iter = (
+                        provider.stream_chat(active_system_prompt, round_messages, tools=round_tools)
+                        if round_tools
+                        else provider.stream_chat(active_system_prompt, round_messages)
+                    )
+                    async for chunk in stream_iter:
+                        if await request.is_disconnected() or (
+                            shutdown_event is not None and shutdown_event.is_set()
+                        ):
+                            client_disconnected = True
+                            final_status = "partial" if accumulated else "error"
                             break
-                        accumulated.append(chunk.delta)
-                        yield _sse_event("delta", {"text": chunk.delta})
+                        if chunk.delta:
+                            if ttft_ms is None:
+                                ttft_ms = int((time.monotonic() - gen_start) * 1000)
+                            candidate_text = "".join(accumulated) + chunk.delta
+                            incident = output_guard.check(candidate_text)
+                            if incident is not None:
+                                logger.error("Output guard triggered: %s", incident)
+                                flagged = True
+                                guard_triggered = True
+                                final_status = "error"
+                                accumulated = [
+                                    f"I cannot share that information. How else can I help you with {settings.COMPANY_NAME} or general tech questions?"
+                                ]
+                                yield _sse_event(
+                                    "error",
+                                    {
+                                        "code": "output_blocked",
+                                        "message": accumulated[0],
+                                    },
+                                )
+                                break
+                            accumulated.append(chunk.delta)
+                            yield _sse_event("delta", {"text": chunk.delta})
 
-                    if chunk.done and chunk.usage is not None:
-                        usage_info = chunk.usage
+                        if getattr(chunk, "tool_calls", None):
+                            pending_tool_calls.extend(chunk.tool_calls)
+
+                        if chunk.done and chunk.usage is not None:
+                            saw_usage = True
+                            if chunk.usage.input_tokens is not None:
+                                total_in_tok += chunk.usage.input_tokens
+                            if chunk.usage.output_tokens is not None:
+                                total_out_tok += chunk.usage.output_tokens
+                            usage_info = UsageInfo(
+                                input_tokens=total_in_tok if saw_usage else None,
+                                output_tokens=total_out_tok if saw_usage else None,
+                            )
+
+                if client_disconnected or guard_triggered or not pending_tool_calls:
+                    break
+                if round_idx >= MAX_TOOL_ROUNDS:
+                    logger.warning("Max tool rounds (%d) reached; ignoring extra tool calls", MAX_TOOL_ROUNDS)
+                    if not accumulated:
+                        fallback_msg = (
+                            "I couldn't complete that request within the allowed lookup steps. "
+                            "Please try rephrasing or contact support for help."
+                        )
+                        accumulated.append(fallback_msg)
+                        yield _sse_event("delta", {"text": fallback_msg})
+                    break
+
+                tool_results: list[ToolCallResult] = []
+                for tc in pending_tool_calls:
+                    yield _sse_event("tool_status", {"name": tc.name})
+                    outcome = await execute_tool_call(
+                        session_factory=session_factory,
+                        session_id=session_id,
+                        session_secret=settings.SESSION_SECRET,
+                        call=tc,
+                    )
+                    for ev_name, ev_data in outcome.sse_events:
+                        yield _sse_event(ev_name, ev_data)
+                    tool_results.append(
+                        ToolCallResult(call_id=tc.id, name=tc.name, response=outcome.response)
+                    )
+
+                round_messages.append(
+                    ChatMessage(role="assistant", content="", tool_calls=tuple(pending_tool_calls))
+                )
+                round_messages.append(
+                    ChatMessage(role="tool", content="", tool_results=tuple(tool_results))
+                )
 
         except asyncio.CancelledError:
             client_disconnected = True
@@ -547,17 +785,14 @@ async def chat(request: Request, body: ChatRequest):
             final_status = "complete"
         except LLMTimeoutOrNetworkError as exc:
             logger.error("LLM timeout/network error: %s", sanitize_error_text(str(exc)))
-            if accumulated:
-                final_status = "partial"
-            else:
-                final_status = "error"
-                yield _sse_event(
-                    "error",
-                    {
-                        "code": "provider_error",
-                        "message": "Unable to reach the AI service right now. Please try again.",
-                    },
-                )
+            final_status = "partial" if accumulated else "error"
+            yield _sse_event(
+                "error",
+                {
+                    "code": "provider_error",
+                    "message": "Unable to reach the AI service right now. Please try again.",
+                },
+            )
         except Exception:
             logger.exception("Unexpected streaming error")
             if accumulated:
@@ -573,6 +808,9 @@ async def chat(request: Request, body: ChatRequest):
                 )
         finally:
             await traffic.gen_limiter.cancel(gen_ticket)
+            if "round_tickets" in locals():
+                for rt in round_tickets[1:]:
+                    await traffic.gen_limiter.cancel(rt)
             if not saved:
                 saved = True
                 now_mono = time.monotonic()
