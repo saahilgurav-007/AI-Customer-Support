@@ -92,7 +92,7 @@ def make_test_settings(db_path: Path, **overrides) -> Settings:
         GEMINI_RPM=100,
         GEMINI_EMBED_RPM=100,
         GEMINI_QUEUE_MAX_WAIT_SECONDS=20.0,
-        SESSION_TOKEN_BUDGET=20000,
+        SESSION_TOKEN_BUDGET=30000,
         GLOBAL_DAILY_REQUEST_CAP=500,
         MAX_CONCURRENT_LLM_CALLS=3,
         HISTORY_TOKEN_BUDGET=4000,
@@ -109,6 +109,16 @@ def run_migrations(db_url: str) -> None:
     alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
     alembic_cfg.set_main_option("sqlalchemy.url", db_url)
     command.upgrade(alembic_cfg, "head")
+
+
+@pytest.fixture(autouse=True)
+def _fast_test_pin_settings(monkeypatch):
+    """Use cheaper test-only scrypt cost and zero jitter in pytest; production defaults stay unchanged."""
+    import app.routers.store as store_mod
+    import app.security as sec_mod
+
+    monkeypatch.setattr(sec_mod, "_SCRYPT_N", 256)
+    monkeypatch.setattr(store_mod, "VERIFY_FAILURE_JITTER_RANGE", (0.0, 0.0))
 
 
 @pytest.fixture()

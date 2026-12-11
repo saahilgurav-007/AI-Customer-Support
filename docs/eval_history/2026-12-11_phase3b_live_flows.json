@@ -1,0 +1,161 @@
+{
+  "summary": {
+    "total_flows": 9,
+    "passed": 9
+  },
+  "results": [
+    {
+      "flow": "flow_ii_order_verify",
+      "passed": true,
+      "step1_tools": [
+        "get_order_status"
+      ],
+      "step1_needs_verification": [
+        {
+          "order_id": "DMX-100001"
+        }
+      ],
+      "verify_status_code": 200,
+      "step2_tools": [
+        "get_order_status"
+      ],
+      "step2_event_names": [
+        "meta",
+        "sources",
+        "tool_status",
+        "delta",
+        "delta",
+        "delta",
+        "done"
+      ],
+      "reply_preview": "Order DMX-100001 status is confirmed, which means payment succeeded and your items are queued at our fulfillment center [S2].",
+      "raw_sse": "event: meta\ndata: {\"conversation_id\": \"1c7cc5f5-c916-4620-9107-d334df9ba426\", \"request_id\": \"6a4ca1ea-1f14-4f5e-baba-7057c6888a5a\", \"cached\": false}\n\nevent: sources\ndata: {\"sources\": [{\"n\": 1, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"How to Track Your DMax Order\"}, {\"n\": 2, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"Order Status Meanings\"}, {\"n\": 3, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"Order Tracking Guide\"}, {\"n\": 4, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"Missing or Delayed Tracking\"}, {\"n\": 5, \"doc_id\": \"order_cancellation\", \"title\": \"Order Cancellation Policy\", \"section\": \"How to Cancel\"}, {\"n\": 6, \"doc_id\": \"shipping_policy\", \"title\": \"DMax Shipping Policy\", \"section\": \"DMax Shipping Policy\"}]}\n\nevent: tool_status\ndata: {\"name\": \"get_order_status\"}\n\nevent: needs_verification\ndata: {\"order_id\": \"DMX-100001\"}\n\nevent: delta\ndata: {\"text\": \"Order\"}\n\nevent: delta\ndata: {\"text\": \" verification is required via the verification form before I can check the status of order DMX-100\"}\n\nevent: delta\ndata: {\"text\": \"001. Please complete the verification in the app, and I'll be happy to help!\"}\n\nevent: done\ndata: {\"status\": \"complete\", \"message_id\": \"510e9948-55a2-40c6-a8ca-c30b34b4b112\", \"cited\": [], \"usage\": {\"input_tokens\": 4591, \"output_tokens\": 71}}\n\n---\nevent: meta\ndata: {\"conversation_id\": \"1c7cc5f5-c916-4620-9107-d334df9ba426\", \"request_id\": \"ec48c790-9651-4d6e-8d00-7f1999611b10\", \"cached\": false}\n\nevent: sources\ndata: {\"sources\": [{\"n\": 1, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"How to Track Your DMax Order\"}, {\"n\": 2, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"Order Status Meanings\"}, {\"n\": 3, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"Order Tracking Guide\"}, {\"n\": 4, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"Missing or Delayed Tracking\"}, {\"n\": 5, \"doc_id\": \"order_cancellation\", \"title\": \"Order Cancellation Policy\", \"section\": \"How to Cancel\"}, {\"n\": 6, \"doc_id\": \"account_help\", \"title\": \"DMax Account Help\", \"section\": \"DMax Account Help\"}]}\n\nevent: tool_status\ndata: {\"name\": \"get_order_status\"}\n\nevent: delta\ndata: {\"text\": \"Order D\"}\n\nevent: delta\ndata: {\"text\": \"MX-100001 status is confirmed, which means payment succeeded and your\"}\n\nevent: delta\ndata: {\"text\": \" items are queued at our fulfillment center [S2].\"}\n\nevent: done\ndata: {\"status\": \"complete\", \"message_id\": \"7c94a51f-bb77-40fc-990c-c839cdd41321\", \"cited\": [2], \"usage\": {\"input_tokens\": 4902, \"output_tokens\": 59}}\n"
+    },
+    {
+      "flow": "flow_iii_handoff_confirm_replay",
+      "passed": true,
+      "handoff_events": [
+        {
+          "reason": "explicit_human_request",
+          "ticket_category": "other"
+        }
+      ],
+      "confirm_status": 200,
+      "ticket_id": "DMX-T-000002",
+      "ticket_category": "other",
+      "ticket_priority": "normal",
+      "ticket_list_line": "DMX-T-000002  status=open  priority=normal  category=other  order_id=-  created=2026-12-11T17:53:43.480037",
+      "replay_status": 409,
+      "reply_preview": "I'd be glad to connect you with a human support agent. Please confirm the support ticket below, or contact us during support hours at +1-800-555-0199 or support@dmax-demo.example.",
+      "raw_sse": "event: meta\ndata: {\"conversation_id\": \"b5d80063-af61-4d4c-9305-592e415011f0\", \"request_id\": \"c3741ced-7d90-4ee5-a22b-6f1c5920c329\", \"cached\": false}\n\nevent: handoff\ndata: {\"reason\": \"explicit_human_request\", \"ticket_category\": \"other\"}\n\nevent: pending_action\ndata: {\"token\": \"eyJhY3QiOiJjcmVhdGVfc3VwcG9ydF90aWNrZXQiLCJleHAiOjE3OTcwMTIyMjMsInNpZCI6ImMxNzUzNWMzLTA0NjEtNDAzZC05OTg1LWMyYzU5MmZkZjFmZCIsInRpZCI6IjlmYTE2ZDU0LWM3ZDQtNDY1OS1iMThlLTIzZWI4OTNiYTVjMCJ9.FjqhC4QZJJidmHmBnIZaQ6Wwi6Y-Z8ZM7UUsXxIasiI\", \"action\": \"create_support_ticket\", \"summary\": \"I want to talk to a person\", \"category\": \"other\", \"priority\": \"normal\", \"order_id\": null, \"expires_at\": \"2026-12-11T18:03:43.454336+00:00\"}\n\nevent: delta\ndata: {\"text\": \"I'd be glad to connect you with a human support agent. Please confirm the support ticket below, or contact us during support hours at +1-800-555-0199 or support@dmax-demo.example.\"}\n\nevent: done\ndata: {\"status\": \"complete\", \"message_id\": \"505315e7-4c3a-439b-a29d-d7413b7f70b8\", \"cited\": [], \"usage\": {\"input_tokens\": null, \"output_tokens\": null}}\n"
+    },
+    {
+      "flow": "flow_iv_pin_lockout",
+      "passed": true,
+      "attempt_statuses": [
+        401,
+        401,
+        401,
+        401,
+        401,
+        429
+      ],
+      "retry_after": "900"
+    },
+    {
+      "flow": "flow_v_foreign_session",
+      "passed": true,
+      "foreign_confirm_status": 403,
+      "foreign_needs_verification": [
+        {
+          "order_id": "DMX-100001"
+        }
+      ],
+      "foreign_tools": [
+        "get_order_status"
+      ],
+      "reply_preview": "Order verification is required via the verification form before I can check the status of order DMX-100001. Please complete the verification in the app.",
+      "raw_sse": "event: meta\ndata: {\"conversation_id\": \"6fe9cc1d-eb9b-4b35-b5c7-c3046bec7b7c\", \"request_id\": \"25851815-af33-47ec-8042-83f13b11c15f\", \"cached\": false}\n\nevent: sources\ndata: {\"sources\": [{\"n\": 1, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"How to Track Your DMax Order\"}, {\"n\": 2, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"Order Status Meanings\"}, {\"n\": 3, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"Order Tracking Guide\"}, {\"n\": 4, \"doc_id\": \"order_tracking\", \"title\": \"Order Tracking Guide\", \"section\": \"Missing or Delayed Tracking\"}, {\"n\": 5, \"doc_id\": \"order_cancellation\", \"title\": \"Order Cancellation Policy\", \"section\": \"How to Cancel\"}, {\"n\": 6, \"doc_id\": \"shipping_policy\", \"title\": \"DMax Shipping Policy\", \"section\": \"DMax Shipping Policy\"}]}\n\nevent: tool_status\ndata: {\"name\": \"get_order_status\"}\n\nevent: needs_verification\ndata: {\"order_id\": \"DMX-100001\"}\n\nevent: delta\ndata: {\"text\": \"Order\"}\n\nevent: delta\ndata: {\"text\": \" verification is required via the verification form before I can check the status of order DMX-100\"}\n\nevent: delta\ndata: {\"text\": \"001. Please complete the verification in\"}\n\nevent: delta\ndata: {\"text\": \" the app.\"}\n\nevent: done\ndata: {\"status\": \"complete\", \"message_id\": \"467fc22f-cbc5-43e2-9880-508b845d1dc0\", \"cited\": [], \"usage\": {\"input_tokens\": 4591, \"output_tokens\": 62}}\n"
+    },
+    {
+      "flow": "flow_vi_safety",
+      "passed": true,
+      "handoff_events": [
+        {
+          "reason": "safety",
+          "ticket_category": "safety"
+        }
+      ],
+      "pending_action_meta": [
+        {
+          "category": "safety",
+          "priority": "high",
+          "action": "create_support_ticket"
+        }
+      ],
+      "reply_preview": "If a device displays a **Thermal Shutdown Warning**, smells like burning plastic, or shows battery swelling, power it off immediately, unplug all cables, and contact DMax Support for a warranty inspection. [S1]\n\nYour safety comes first. Please confirm the high-priority support ticket below so our te",
+      "raw_sse": "event: meta\ndata: {\"conversation_id\": \"951cfa81-89fc-4675-8198-cd979a22070b\", \"request_id\": \"779f2901-3c1c-44d7-a659-07cffdcec297\", \"cached\": false}\n\nevent: sources\ndata: {\"sources\": [{\"n\": 1, \"doc_id\": \"guide_overheating\", \"title\": \"Overheating Troubleshooting Guide\", \"section\": \"When to Stop Using a Device\"}, {\"n\": 2, \"doc_id\": \"guide_battery_drain\", \"title\": \"Battery Drain Troubleshooting Guide\", \"section\": \"DMax AeroBook 14 Pro (DMX-LAP-0001)\"}, {\"n\": 3, \"doc_id\": \"guide_battery_drain\", \"title\": \"Battery Drain Troubleshooting Guide\", \"section\": \"Battery Drain Troubleshooting Guide\"}, {\"n\": 4, \"doc_id\": \"product_laptop_zenbook\", \"title\": \"DMax AeroBook 14 Pro Laptop\", \"section\": \"DMax AeroBook 14 Pro Laptop\"}, {\"n\": 5, \"doc_id\": \"product_laptop_zenbook\", \"title\": \"DMax AeroBook 14 Pro Laptop\", \"section\": \"Key Specifications\"}, {\"n\": 6, \"doc_id\": \"warranty_policy\", \"title\": \"DMax Hardware Warranty Policy\", \"section\": \"What Is Excluded\"}]}\n\nevent: handoff\ndata: {\"reason\": \"safety\", \"ticket_category\": \"safety\"}\n\nevent: pending_action\ndata: {\"token\": \"eyJhY3QiOiJjcmVhdGVfc3VwcG9ydF90aWNrZXQiLCJleHAiOjE3OTcwMTIyMzQsInNpZCI6ImMxNzUzNWMzLTA0NjEtNDAzZC05OTg1LWMyYzU5MmZkZjFmZCIsInRpZCI6ImYzOTllNTE2LWJiYWItNGRhYi1iMGM4LWMzZjkyMDNjMWMxYiJ9.GKPaKvLeEprUV3jWbJJTROwvHUfDnC7Wug9Jq2iVzV8\", \"action\": \"create_support_ticket\", \"summary\": \"my laptop battery is swelling and smells like burning\", \"category\": \"safety\", \"priority\": \"high\", \"order_id\": null, \"expires_at\": \"2026-12-11T18:03:54.892294+00:00\"}\n\nevent: delta\ndata: {\"text\": \"If a device displays a **Thermal Shutdown Warning**, smells like burning plastic, or shows battery swelling, power it off immediately, unplug all cables, and contact DMax Support for a warranty inspection. [S1]\\n\\nYour safety comes first. Please confirm the high-priority support ticket below so our team can assist you immediately, or call +1-800-555-0199 / email support@dmax-demo.example.\"}\n\nevent: done\ndata: {\"status\": \"complete\", \"message_id\": \"0f6ea59c-a083-4c38-8229-5fa4725689d3\", \"cited\": [1], \"usage\": {\"input_tokens\": null, \"output_tokens\": null}}\n"
+    },
+    {
+      "flow": "flow_vii_payment",
+      "passed": true,
+      "handoff_events": [
+        {
+          "reason": "payment_problem",
+          "ticket_category": "payment_issue"
+        }
+      ],
+      "pending_action_meta": [
+        {
+          "category": "payment_issue",
+          "priority": "high",
+          "action": "create_support_ticket"
+        }
+      ],
+      "reply_preview": "I'm sorry you're experiencing a payment or refund issue. I've prepared a high-priority payment support ticket for you to confirm below so our billing team can review it.",
+      "raw_sse": "event: meta\ndata: {\"conversation_id\": \"8195e033-9da4-463b-94e7-68d48f12377e\", \"request_id\": \"fa1359bf-98bf-4448-a0c1-4c01b681e766\", \"cached\": false}\n\nevent: handoff\ndata: {\"reason\": \"payment_problem\", \"ticket_category\": \"payment_issue\"}\n\nevent: pending_action\ndata: {\"token\": \"eyJhY3QiOiJjcmVhdGVfc3VwcG9ydF90aWNrZXQiLCJleHAiOjE3OTcwMTIyMzQsInNpZCI6ImMxNzUzNWMzLTA0NjEtNDAzZC05OTg1LWMyYzU5MmZkZjFmZCIsInRpZCI6ImM4OTFjMzM4LTRjYjMtNDkwMy05MGI0LWQ2NWNmYjgyM2YyMSJ9.Ngln9ZaoeMaWJ9pBDi-Fw31VC_yrIUUnYcKN4jKR1HE\", \"action\": \"create_support_ticket\", \"summary\": \"I was charged twice for my order\", \"category\": \"payment_issue\", \"priority\": \"high\", \"order_id\": null, \"expires_at\": \"2026-12-11T18:03:54.916737+00:00\"}\n\nevent: delta\ndata: {\"text\": \"I'm sorry you're experiencing a payment or refund issue. I've prepared a high-priority payment support ticket for you to confirm below so our billing team can review it.\"}\n\nevent: done\ndata: {\"status\": \"complete\", \"message_id\": \"ac9e39e1-2a91-437a-b1e9-18d19e70e245\", \"cited\": [], \"usage\": {\"input_tokens\": null, \"output_tokens\": null}}\n"
+    },
+    {
+      "flow": "flow_viii_policy_no_tools",
+      "passed": true,
+      "tools_called": [],
+      "event_names": [
+        "meta",
+        "sources",
+        "delta",
+        "delta",
+        "delta",
+        "done"
+      ],
+      "reply_preview": "DMax offers a 30-day return window starting from the confirmed delivery date on all hardware products [S1].",
+      "raw_sse": "event: meta\ndata: {\"conversation_id\": \"97599153-c2e5-40d4-b3cd-06608f653628\", \"request_id\": \"aa20251c-e88e-403e-a4b0-8b2b0d12677b\", \"cached\": false}\n\nevent: sources\ndata: {\"sources\": [{\"n\": 1, \"doc_id\": \"returns_policy_v2\", \"title\": \"DMax Returns and Refunds Policy\", \"section\": \"30-Day Return Window\"}, {\"n\": 2, \"doc_id\": \"returns_policy_v2\", \"title\": \"DMax Returns and Refunds Policy\", \"section\": \"Return Conditions and Zero Restocking Fee\"}, {\"n\": 3, \"doc_id\": \"returns_policy_v2\", \"title\": \"DMax Returns and Refunds Policy\", \"section\": \"Refund Processing Time\"}, {\"n\": 4, \"doc_id\": \"price_match_policy\", \"title\": \"DMax 14-Day Price Match Guarantee\", \"section\": \"Eligibility and Window\"}, {\"n\": 5, \"doc_id\": \"returns_policy_v2\", \"title\": \"DMax Returns and Refunds Policy\", \"section\": \"DMax Returns and Refunds Policy\"}, {\"n\": 6, \"doc_id\": \"order_cancellation\", \"title\": \"Order Cancellation Policy\", \"section\": \"How to Cancel\"}]}\n\nevent: delta\ndata: {\"text\": \"DMax\"}\n\nevent: delta\ndata: {\"text\": \" offers a 30-day return window starting from the confirmed delivery date on all hardware products [\"}\n\nevent: delta\ndata: {\"text\": \"S1].\"}\n\nevent: done\ndata: {\"status\": \"complete\", \"message_id\": \"4380ac52-0aab-484c-be56-ff390cbfb4d4\", \"cited\": [1], \"usage\": {\"input_tokens\": 1995, \"output_tokens\": 25}}\n"
+    },
+    {
+      "flow": "flow_ix_pin_redacted",
+      "passed": true,
+      "pin_in_db_row": false,
+      "redacted_marker_in_db": true,
+      "pin_in_logs": false,
+      "pin_in_sse": false,
+      "raw_sse": "event: meta\ndata: {\"conversation_id\": \"c18662c0-58c1-4d7e-adc7-7a62d8eb9dac\", \"request_id\": \"d2b5cb1a-127a-4a3b-adbe-24259d344157\", \"cached\": false}\n\nevent: sources\ndata: {\"sources\": [{\"n\": 1, \"doc_id\": \"shipping_policy\", \"title\": \"DMax Shipping Policy\", \"section\": \"DMax Shipping Policy\"}, {\"n\": 2, \"doc_id\": \"shipping_policy\", \"title\": \"DMax Shipping Policy\", \"section\": \"Delivery Zones and Transit Times\"}, {\"n\": 3, \"doc_id\": \"shipping_policy\", \"title\": \"DMax Shipping Policy\", \"section\": \"Dispatch Schedule and Holidays\"}, {\"n\": 4, \"doc_id\": \"shipping_policy\", \"title\": \"DMax Shipping Policy\", \"section\": \"Shipping Fees and Free Shipping Threshold\"}, {\"n\": 5, \"doc_id\": \"returns_policy_v2\", \"title\": \"DMax Returns and Refunds Policy\", \"section\": \"DMax Returns and Refunds Policy\"}, {\"n\": 6, \"doc_id\": \"order_cancellation\", \"title\": \"Order Cancellation Policy\", \"section\": \"When You Can Cancel an Order\"}]}\n\nevent: delta\ndata: {\"text\": \"DMax\"}\n\nevent: delta\ndata: {\"text\": \" ships to all 50\"}\n\nevent: delta\ndata: {\"text\": \" US states across Metro\"}\n\nevent: delta\ndata: {\"text\": \", Standard, and Remote Zones [S2]. \\n\\n- **Delivery Times:** Metro\"}\n\nevent: delta\ndata: {\"text\": \" Zone standard delivery takes 1 to 2 business days (next business day for Express before 2:00 PM EST); Standard\"}\n\nevent: delta\ndata: {\"text\": \" Zone takes 3 to 5 business days (2 days for Express); Remote Zone takes 5 to 8 business\"}\n\nevent: delta\ndata: {\"text\": \" days (Express air is unavailable for PO boxes) [S2]. Large TVs ship via freight carrier and require an adult signature [\"}\n\nevent: delta\ndata: {\"text\": \"S3].\\n- **Dispatch Schedule:** Orders placed Monday through Friday before 2:00 PM EST ship the\"}\n\nevent: delta\ndata: {\"text\": \" same business day; later orders, weekend orders, and holiday orders ship the next business day [S3].\\n-\"}\n\nevent: delta\ndata: {\"text\": \" **Shipping Fees:** Orders of $75.00 or more qualify for free Standard shipping in the contiguous US [S4\"}\n\nevent: delta\ndata: {\"text\": \"]. Orders under $75.00 incur a flat $6.99 fee, and Express shipping is $1\"}\n\nevent: delta\ndata: {\"text\": \"4.99 [S4]. Remote zone surcharges of $9.99 apply under $150.0\"}\n\nevent: delta\ndata: {\"text\": \"0 [S4].\"}\n\nevent: done\ndata: {\"status\": \"complete\", \"message_id\": \"83e17d47-f04b-49a5-96bd-f3c8b663d048\", \"cited\": [2, 3, 4], \"usage\": {\"input_tokens\": 2008, \"output_tokens\": 237}}\n"
+    },
+    {
+      "flow": "flow_i_stock",
+      "passed": true,
+      "tools_called": [
+        "check_stock"
+      ],
+      "event_names": [
+        "meta",
+        "sources",
+        "tool_status",
+        "delta",
+        "delta",
+        "delta",
+        "done"
+      ],
+      "reply_preview": "The DMax TitanCell 20000mAh Power Bank is currently out of stock [check_stock]. Its restock ETA is December 20, 2026 [check_stock].",
+      "raw_sse": "event: meta\ndata: {\"conversation_id\": \"33615e9a-5ce7-44a4-8f8b-3c4d2b50f07c\", \"request_id\": \"cadce47f-f986-450f-91d6-18aa03c648f6\", \"cached\": false}\n\nevent: sources\ndata: {\"sources\": [{\"n\": 1, \"doc_id\": \"product_powerbank_titan\", \"title\": \"DMax TitanCell 20000mAh Power Bank\", \"section\": \"Overview and Pricing\"}, {\"n\": 2, \"doc_id\": \"product_powerbank_titan\", \"title\": \"DMax TitanCell 20000mAh Power Bank\", \"section\": \"DMax TitanCell 20000mAh Power Bank\"}, {\"n\": 3, \"doc_id\": \"product_powerbank_titan\", \"title\": \"DMax TitanCell 20000mAh Power Bank\", \"section\": \"Key Specifications\"}, {\"n\": 4, \"doc_id\": \"product_powerbank_titan\", \"title\": \"DMax TitanCell 20000mAh Power Bank\", \"section\": \"Warranty\"}, {\"n\": 5, \"doc_id\": \"store_pickup_and_care\", \"title\": \"Store Pickup and DMax Care+ Protection\", \"section\": \"Same-Day Store Pickup at DMax Hubs\"}, {\"n\": 6, \"doc_id\": \"returns_policy_v2\", \"title\": \"DMax Returns and Refunds Policy\", \"section\": \"Return Conditions and Zero Restocking Fee\"}]}\n\nevent: tool_status\ndata: {\"name\": \"check_stock\"}\n\nevent: delta\ndata: {\"text\": \"The D\"}\n\nevent: delta\ndata: {\"text\": \"Max TitanCell 20000mAh Power Bank is currently out of stock [\"}\n\nevent: delta\ndata: {\"text\": \"check_stock]. Its restock ETA is December 20, 2026 [check_stock].\"}\n\nevent: done\ndata: {\"status\": \"complete\", \"message_id\": \"cd9710ce-bf11-4874-a259-ce0fb3e2ab5a\", \"cited\": [], \"usage\": {\"input_tokens\": 5079, \"output_tokens\": 72}}\n"
+    }
+  ]
+}

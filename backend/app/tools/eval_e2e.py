@@ -1108,6 +1108,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resume", action="store_true", help="Resume from incremental eval/results files.")
     parser.add_argument("--stop-on-429", action="store_true", help="Stop immediately on first upstream 429.")
     parser.add_argument("--save-sources", action="store_true", help="Include retrieved source_texts in output JSONL.")
+    parser.add_argument("--unified-prompt", default="support_v7.md", help="System prompt filename for unified mode.")
+    parser.add_argument("--run-tag", default=None, help="Optional tag for incremental eval/results JSONL filename.")
     parser.add_argument("--history-out", default=None, help="Optional JSON path under docs/eval_history/ to save summary+results.")
     parser.add_argument("--yes", action="store_true", help="Confirm running live API calls.")
     args = parser.parse_args(argv)
@@ -1131,7 +1133,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     embedder = CachedEmbeddingProvider(raw_embedder, dim=settings.GEMINI_EMBED_DIM)
 
-    rag_out = RESULTS_DIR / f"{eval_path.stem}_{prompt_mode}_rag.jsonl"
+    tag_suffix = f"_{args.run_tag}" if args.run_tag else ""
+    rag_out = RESULTS_DIR / f"{eval_path.stem}_{prompt_mode}{tag_suffix}_rag.jsonl"
     existing_rag = _load_existing_results(rag_out) if args.resume else {}
     pending_rag_items = [it for it in eval_items if str(it["id"]) not in existing_rag]
     est_emb = embedder.count_uncached([it["question"] for it in pending_rag_items])
@@ -1180,7 +1183,7 @@ def main(argv: list[str] | None = None) -> int:
         canary = generate_canary()
         no_ctx_prompt = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v5_nocontext.md")
         ctx_prompt = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v5.md")
-        unified_prompt = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, "support_v6.md")
+        unified_prompt = load_system_prompt(settings.APP_NAME, settings.COMPANY_NAME, canary, args.unified_prompt)
 
         provider = GeminiProvider(
             api_key=settings.GEMINI_API_KEY,

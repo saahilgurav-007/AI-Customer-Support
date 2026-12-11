@@ -167,10 +167,13 @@ def redact_pii(text: str) -> str:
 # --- Order PIN Hashing (stdlib scrypt + constant-time compare) ---
 
 
+_SCRYPT_N = 16384
+
+
 def hash_pin(pin: str, salt_hex: str | None = None) -> tuple[str, str]:
     """Hash a 6-digit PIN with stdlib scrypt and a 16-byte salt; returns (hash_hex, salt_hex)."""
     salt_bytes = bytes.fromhex(salt_hex) if salt_hex is not None else secrets.token_bytes(16)
-    dk = hashlib.scrypt(pin.encode("utf-8"), salt=salt_bytes, n=16384, r=8, p=1, dklen=32)
+    dk = hashlib.scrypt(pin.encode("utf-8"), salt=salt_bytes, n=_SCRYPT_N, r=8, p=1, dklen=32)
     return dk.hex(), salt_bytes.hex()
 
 

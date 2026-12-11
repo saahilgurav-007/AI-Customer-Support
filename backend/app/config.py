@@ -110,7 +110,7 @@ class Settings(BaseSettings):
     GEMINI_RPM: int = Field(default=10, ge=1)
     GEMINI_EMBED_RPM: int = Field(default=40, ge=1)
     GEMINI_QUEUE_MAX_WAIT_SECONDS: float = Field(default=20.0, ge=0.0)
-    SESSION_TOKEN_BUDGET: int = Field(default=20000, ge=100)
+    SESSION_TOKEN_BUDGET: int = Field(default=30000, ge=100)
     GLOBAL_DAILY_REQUEST_CAP: int = Field(default=500, ge=1)
     MAX_CONCURRENT_LLM_CALLS: int = Field(default=3, ge=1)
     HISTORY_TOKEN_BUDGET: int = Field(default=4000, ge=100)

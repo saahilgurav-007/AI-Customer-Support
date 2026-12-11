@@ -83,7 +83,7 @@ Scan tracked files and staged changes for accidental secrets before committing (
 |---|---|---|
 | `RATE_LIMIT_PER_MIN` | `15` | Per-session and per-IP token bucket capacity/refill per minute |
 | `GLOBAL_DAILY_REQUEST_CAP` | `500` | Persisted in `usage_log` (resets midnight PT); **must be set below the Gemini free-tier daily limit shown in AI Studio** |
-| `SESSION_TOKEN_BUDGET` | `20000` | Max input + output tokens per anonymous session |
+| `SESSION_TOKEN_BUDGET` | `30000` | Max input + output tokens per anonymous session |
 | `SESSION_TTL_MINUTES` | `60` | Signed session token lifetime (`1`–`1440`) |
 | `MAX_CONCURRENT_LLM_CALLS` | `3` | Async semaphore limit for concurrent Gemini streams |
 | `HISTORY_TOKEN_BUDGET` | `4000` | Max conversation history tokens sent per request |
@@ -106,6 +106,19 @@ Open [http://localhost:3000](http://localhost:3000).
 Optional frontend env vars (`frontend\.env.local`):
 - `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000`
 - `NEXT_PUBLIC_APP_NAME=DMax Assistant`
+
+### Demoing Store, Verification & Escalation Flows
+
+1. Seed synthetic store data (idempotent; writes fictional order IDs & 6-digit PINs to `docs/DEMO_DATA.md`):
+   ```powershell
+   cd backend; .\.venv\Scripts\python.exe -m app.tools.seed_data; cd ..
+   ```
+2. Start the backend (`uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3`) and frontend (`cd frontend; npm.cmd run dev`), then open [http://localhost:3000](http://localhost:3000).
+3. Try the Phase 3A/3B flows using fictional items/orders from `docs/DEMO_DATA.md`:
+   - **Stock check**: `"Is the DMax TitanCell 20000mAh Power Bank in stock?"` (shows `"Checking stock..."` indicator, returns live DB stock/restock ETA).
+   - **Verified order lookup**: `"What is the status of order DMX-100001?"` -> opens the inline verification form (`needs_verification`) -> enter `DMX-100001` and its 6-digit PIN from `docs/DEMO_DATA.md` -> form clears PIN, closes, and sends `"Please check the status of order DMX-100001."` -> returns status from `get_order_status`.
+   - **Handoff & ticket confirmation**: Click the `"Talk to a person"` chip (or ask `"I was charged twice for my order"` / safety triggers) -> displays empathetic lead-in and confirmation card (`Confirm` / `Cancel`) -> confirming displays the created `DMX-T-XXXXXX` ticket ID.
+   - **Admin ticket inspection**: `cd backend; .\.venv\Scripts\python.exe -m app.tools.tickets list`.
 
 ---
 
@@ -133,5 +146,6 @@ cd frontend
 npm.cmd run lint
 npm.cmd run typecheck
 npm.cmd run check-contrast
+node --test scripts/chat-ui.test.mjs
 npm.cmd run build
 ```

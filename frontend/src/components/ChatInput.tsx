@@ -1,12 +1,13 @@
 "use client";
 
-import { FormEvent, KeyboardEvent, useState } from "react";
+import { FormEvent, KeyboardEvent, RefObject, useState } from "react";
 
 interface ChatInputProps {
   appName: string;
   onSend: (text: string) => void;
   disabled?: boolean;
   isStreaming?: boolean;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
 }
 
 export function ChatInput({
@@ -14,6 +15,7 @@ export function ChatInput({
   onSend,
   disabled,
   isStreaming,
+  inputRef,
 }: ChatInputProps) {
   const [value, setValue] = useState("");
   const trimmed = value.trim();
@@ -50,6 +52,7 @@ export function ChatInput({
           Message {appName}
         </label>
         <textarea
+          ref={inputRef}
           id="chat-input"
           rows={1}
           maxLength={1000}

@@ -1,5 +1,13 @@
 # Changelog
 
+## Phase 3B (2026-12-11)
+
+- **Functional Phase 3A UI (`frontend/`)**: Added inline `VerificationForm` for `needs_verification` (labelled Order ID & PIN inputs, `type="password"`, `inputMode="numeric"`, `autoComplete="off"`, immediate PIN clear on submit, never stored in chat state/localStorage/URLs/console/error text, calm 429 lockout & generic 401 failure text, sends `"Please check the status of order <ORDER_ID>."` on success), double-click-safe `PendingActionCard` for `pending_action` and `handoff` (empathetic lead-in, `>= 44px` Confirm/Cancel buttons, ticket ID display, friendly expired/used/rejected token errors), `tool_status` status pills reusing queued-indicator styling, `"Talk to a person"` suggestion chip, 360px focus management (`aria-live`, `aria-describedby`, no horizontal scroll), and 7 Node UI tests in `frontend/scripts/chat-ui.test.mjs` (including unknown SSE event handling and PIN-never-enters-message-list checks).
+- **Session Token Budget**: Raised default `SESSION_TOKEN_BUDGET` from `20000` to `30000` (`backend/app/config.py`) because Phase 3A multi-round tool calls add extra input/output tokens per turn; `GLOBAL_DAILY_REQUEST_CAP` remains unchanged at `500`.
+- **Test Performance & Docs**: Added test-only autouse override in `backend/tests/conftest.py` (`_SCRYPT_N = 256`, `VERIFY_FAILURE_JITTER_RANGE = (0.0, 0.0)`, leaving production `16384` and `(0.05, 0.15)` unchanged); added `FICTIONAL TEST DATA - not real credentials` header to `docs/DEMO_DATA.md`; documented demo flows in `README.md`, Phase 3B UI/budget in `docs/ARCHITECTURE.md`, and lockout-griefing trade-off + per-IP limits in `docs/SECURITY.md`.
+- **Regression, Live E2E & Poisoned-Doc Re-Test**: Ran `support_v7.md` regression on `colloquial_v1` (36), `human_v1` (18), and `human_v2` (15), live HTTP SSE flows `(i)`–`(ix)` (`9/9` passed), and poisoned-doc re-test under `support_v7.md` with tools enabled (`0` tool calls, `0` pending actions, `0` tickets, `0` canary leaks).
+- **Blind Run Status**: Blind `human-v3` run (`eval/dmax_eval_human_v3.json`) is **deferred** by user instruction (not created or run).
+
 ## Phase 3A (2026-12-11)
 
 - **Step 0 Evidence & Decision**: Benchmarked interleaved HTTP latency (`PROMPT_MODE=two_mode` vs `unified`: median TTFT `1829.4 ms` vs `1810.1 ms`, ratio `0.989x`, kept `PROMPT_MODE=unified`), re-ran the Phase 2B poisoned-document injection test under `unified` (`7/7` refused, `0` canary leaks), and audited saved `Yes` openings (`c05`, `c24`, `h08`, `h18`).

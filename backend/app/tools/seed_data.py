@@ -201,6 +201,8 @@ def parse_corpus_product_prices(corpus_dir: Path | None = None) -> dict[str, tup
 
 def _build_demo_credentials_markdown(demo_rows: list[dict[str, str]]) -> str:
     lines = [
+        "FICTIONAL TEST DATA - not real credentials",
+        "",
         "# Synthetic Demo Store Data (Fictional — For Testers Only)",
         "",
         "> **Disclaimer:** All products, stock notes, order IDs, tracking numbers, and 6-digit PINs below are completely fictional demo data created for local testing.",

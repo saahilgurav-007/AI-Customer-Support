@@ -38,6 +38,7 @@ _DUMMY_PIN_HASH, _DUMMY_PIN_SALT = hash_pin("000000", salt_hex="00" * 16)
 MAX_VERIFY_ATTEMPTS_PER_SESSION_15M = 5
 MAX_VERIFY_FAILURES_PER_ORDER_1H = 10
 ORDER_VERIFICATION_TTL_MINUTES = 30
+VERIFY_FAILURE_JITTER_RANGE: tuple[float, float] = (0.05, 0.15)
 
 
 class OrderVerifyRequest(BaseModel):
@@ -150,7 +151,9 @@ async def verify_order(request: Request, body: OrderVerifyRequest):
         db.commit()
 
     # Small random jitter on failure to obscure timing differences
-    await asyncio.sleep(random.uniform(0.05, 0.15))
+    low_j, high_j = VERIFY_FAILURE_JITTER_RANGE
+    if high_j > 0:
+        await asyncio.sleep(random.uniform(low_j, high_j))
     logger.info("Order verification failed: session_id=%s", session_id)
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

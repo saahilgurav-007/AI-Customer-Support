@@ -1,9 +1,12 @@
 import {
+  dispatchSseBlock,
+  formatActionError,
+  formatVerificationError,
   FRIENDLY_CONNECTION_ERROR,
   FRIENDLY_RATE_LIMIT_ERROR,
-  parseSseBlock,
+  SseDispatchHandlers,
 } from "./chatUi";
-import { RateLimitErrorInfo, SourceRef } from "./types";
+import { PendingActionPayload, RateLimitErrorInfo } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
@@ -12,6 +15,26 @@ export { FRIENDLY_CONNECTION_ERROR, FRIENDLY_RATE_LIMIT_ERROR };
 export interface SessionTokenResult {
   token: string;
   expires_at: string;
+}
+
+export interface VerifyOrderResult {
+  verified: boolean;
+  order_id: string;
+  expires_at: string;
+}
+
+export interface ConfirmActionResult {
+  status: string;
+  ticket_id: string;
+  category: string;
+  priority: string;
+  order_id: string | null;
+  summary: string;
+}
+
+export interface CancelActionResult {
+  status: string;
+  action: string;
 }
 
 export class SessionExpiredError extends Error {
@@ -27,6 +50,28 @@ export class RateLimitError extends Error {
     super(info.message);
     this.name = "RateLimitError";
     this.retryAfter = info.retryAfter;
+  }
+}
+
+export class VerifyOrderError extends Error {
+  statusCode: number;
+  retryAfter?: number;
+  constructor(statusCode: number, message: string, retryAfter?: number) {
+    super(message);
+    this.name = "VerifyOrderError";
+    this.statusCode = statusCode;
+    this.retryAfter = retryAfter;
+  }
+}
+
+export class ActionDecisionError extends Error {
+  statusCode: number;
+  terminal: boolean;
+  constructor(statusCode: number, message: string, terminal = false) {
+    super(message);
+    this.name = "ActionDecisionError";
+    this.statusCode = statusCode;
+    this.terminal = terminal;
   }
 }
 
@@ -46,18 +91,9 @@ export async function fetchSessionToken(): Promise<SessionTokenResult> {
   return res.json();
 }
 
-export interface StreamChatHandlers {
-  onMeta?: (data: { conversation_id: string; request_id?: string }) => void;
-  onQueued?: (data: { estimated_wait_seconds: number }) => void;
-  onSources?: (data: { sources: SourceRef[] }) => void;
-  onDelta: (text: string) => void;
-  onDone?: (data: {
-    status: "complete" | "partial" | "error";
-    message_id?: string | null;
-    cited?: number[];
-  }) => void;
-  onErrorEvent?: (data: { code: string; message: string }) => void;
-}
+export type StreamChatHandlers = SseDispatchHandlers;
+
+export type { PendingActionPayload };
 
 export async function streamChat(
   params: {
@@ -128,41 +164,9 @@ export async function streamChat(
   let receivedErrorEvent = false;
 
   const processBlock = (block: string) => {
-    const evt = parseSseBlock(block);
-    if (!evt) return;
-    const { eventName, data: parsed } = evt;
-
-    if (eventName === "meta" && handlers.onMeta) {
-      handlers.onMeta(parsed as { conversation_id: string; request_id?: string });
-    } else if (eventName === "queued" && handlers.onQueued) {
-      const waitSec =
-        typeof parsed.estimated_wait_seconds === "number" ? parsed.estimated_wait_seconds : 0;
-      handlers.onQueued({ estimated_wait_seconds: waitSec });
-    } else if (eventName === "sources" && handlers.onSources) {
-      if (Array.isArray(parsed.sources)) {
-        handlers.onSources({ sources: parsed.sources as SourceRef[] });
-      }
-    } else if (eventName === "delta") {
-      if (typeof parsed.text === "string") {
-        handlers.onDelta(parsed.text);
-      }
-    } else if (eventName === "done") {
-      receivedDone = true;
-      if (handlers.onDone) {
-        handlers.onDone(
-          parsed as {
-            status: "complete" | "partial" | "error";
-            message_id?: string | null;
-            cited?: number[];
-          }
-        );
-      }
-    } else if (eventName === "error") {
-      receivedErrorEvent = true;
-      if (handlers.onErrorEvent) {
-        handlers.onErrorEvent(parsed as { code: string; message: string });
-      }
-    }
+    const outcome = dispatchSseBlock(block, handlers);
+    if (outcome.receivedDone) receivedDone = true;
+    if (outcome.receivedErrorEvent) receivedErrorEvent = true;
   };
 
   try {
@@ -190,4 +194,121 @@ export async function streamChat(
   if (!receivedDone && !receivedErrorEvent) {
     throw new Error(FRIENDLY_CONNECTION_ERROR);
   }
+}
+
+export async function verifyOrder(params: {
+  token: string;
+  orderId: string;
+  pin: string;
+}): Promise<VerifyOrderResult> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/api/orders/verify`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${params.token}`,
+      },
+      body: JSON.stringify({
+        order_id: params.orderId.trim(),
+        pin: params.pin.trim(),
+      }),
+    });
+  } catch {
+    throw new VerifyOrderError(0, FRIENDLY_CONNECTION_ERROR);
+  }
+
+  if (res.status === 429) {
+    const retryHeader = Number(res.headers.get("Retry-After") || "0");
+    let retryBody = 0;
+    try {
+      const body = await res.json();
+      if (typeof body?.retry_after === "number") retryBody = body.retry_after;
+    } catch {
+      // ignore
+    }
+    const retryAfter =
+      Number.isFinite(retryHeader) && retryHeader > 0
+        ? retryHeader
+        : retryBody > 0
+          ? retryBody
+          : undefined;
+    throw new VerifyOrderError(429, formatVerificationError(429, retryAfter), retryAfter);
+  }
+
+  if (res.status === 401) {
+    let detail = "";
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === "string") detail = body.detail;
+    } catch {
+      // ignore
+    }
+    if (detail === "Invalid order ID or PIN.") {
+      throw new VerifyOrderError(401, formatVerificationError(401));
+    }
+    throw new SessionExpiredError();
+  }
+
+  if (!res.ok) {
+    throw new VerifyOrderError(res.status, formatVerificationError(res.status));
+  }
+
+  return res.json();
+}
+
+async function postActionDecision<T>(
+  path: "/api/actions/confirm" | "/api/actions/cancel",
+  params: { token: string; actionToken: string }
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${params.token}`,
+      },
+      body: JSON.stringify({ token: params.actionToken }),
+    });
+  } catch {
+    throw new ActionDecisionError(0, FRIENDLY_CONNECTION_ERROR);
+  }
+
+  if (res.status === 401) {
+    throw new SessionExpiredError();
+  }
+
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === "string") detail = body.detail;
+    } catch {
+      // ignore
+    }
+    const terminal =
+      res.status === 400 || res.status === 403 || res.status === 404 || res.status === 409;
+    throw new ActionDecisionError(
+      res.status,
+      formatActionError(res.status, detail),
+      terminal
+    );
+  }
+
+  return res.json();
+}
+
+export function confirmPendingAction(params: {
+  token: string;
+  actionToken: string;
+}): Promise<ConfirmActionResult> {
+  return postActionDecision<ConfirmActionResult>("/api/actions/confirm", params);
+}
+
+export function cancelPendingAction(params: {
+  token: string;
+  actionToken: string;
+}): Promise<CancelActionResult> {
+  return postActionDecision<CancelActionResult>("/api/actions/cancel", params);
 }

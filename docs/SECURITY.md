@@ -27,6 +27,7 @@ This document covers the threat model and implemented controls for Phase 3A stor
   - Comparison uses `hmac.compare_digest`.
   - Rate limits: **5 attempts per 15 minutes per session** and **10 failures per hour per order ID** (`429` + `Retry-After`).
   - `prompt_v7` forbids asking the user to type a PIN in chat; `redact_pii` blanks digit runs following `pin`/`otp`/`cvv`/`password` before storage or logging.
+  - **Lockout-griefing trade-off & deployment guidance**: Because order IDs follow a predictable `DMX-XXXXXX` format, a per-order global failure lockout (`10` failures/hour across all sessions) allows an attacker who knows or guesses a customer's order ID to temporarily lock that legitimate customer out of self-service verification (griefing / DoS). In production deployments, pair per-order limits with **per-IP rate limiting** on `POST /api/orders/verify` (currently `POST /api/chat` enforces per-IP limits via `traffic.ip_limiter`, while `/api/orders/verify` hashes IP for audit logging and rate-limits by `session_id` + `order_id`), require an extra factor (such as email/postal-code match or CAPTCHA after repeated IP failures), and fall back to human support handoff on lockout (implemented via `handoff.py` `verification_lockout`).
 
 ## 4. Confirmation Token Replay, Tampering, Expiry & Cross-Session Use
 

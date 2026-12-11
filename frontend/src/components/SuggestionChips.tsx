@@ -4,6 +4,7 @@ const SUGGESTIONS = [
   "What can you help with?",
   "Help me choose a laptop",
   "Explain a gadget term",
+  "Talk to a person",
 ];
 
 interface SuggestionChipsProps {

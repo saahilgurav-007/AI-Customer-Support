@@ -5,18 +5,34 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  beginPendingActionTransition,
+  buildVerifiedOrderFollowUpMessage,
+  completePendingActionCancel,
+  completePendingActionConfirm,
+  createPendingActionState,
   createRetryClientMessageId,
+  dispatchSseBlock,
+  failPendingAction,
+  formatActionError,
   formatRateLimitBanner,
+  formatVerificationError,
   FRIENDLY_CONNECTION_ERROR,
   FRIENDLY_RATE_LIMIT_ERROR,
   getErrorBannerPlacement,
+  getHandoffLeadIn,
   getQueuedStatusText,
+  getToolStatusText,
   parseSseBlock,
   resolveSseErrorBanner,
 } from "../src/lib/chatUi.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const chatAppPath = path.resolve(__dirname, "../src/components/ChatApp.tsx");
+const messageListPath = path.resolve(__dirname, "../src/components/MessageList.tsx");
+const verificationFormPath = path.resolve(__dirname, "../src/components/VerificationForm.tsx");
+const pendingActionCardPath = path.resolve(__dirname, "../src/components/PendingActionCard.tsx");
+const suggestionChipsPath = path.resolve(__dirname, "../src/components/SuggestionChips.tsx");
+const apiPath = path.resolve(__dirname, "../src/lib/api.ts");
 
 test("error banner placement is directly above ChatInput and scrolled into view", () => {
   assert.equal(getErrorBannerPlacement(), "above-input");
@@ -61,4 +77,145 @@ test("rate limit and error banner helpers map codes and generate fresh retry cli
 
   const dedupedRetryId = createRetryClientMessageId("same-id", () => "same-id");
   assert.notEqual(dedupedRetryId, "same-id");
+});
+
+test("SSE dispatcher handles Phase 3A events and ignores unknown events without crashing", () => {
+  const seen = {
+    toolStatus: [],
+    needsVerification: [],
+    handoff: [],
+    pendingAction: [],
+    deltas: [],
+  };
+
+  const handlers = {
+    onToolStatus: (d) => seen.toolStatus.push(d),
+    onNeedsVerification: (d) => seen.needsVerification.push(d),
+    onHandoff: (d) => seen.handoff.push(d),
+    onPendingAction: (d) => seen.pendingAction.push(d),
+    onDelta: (t) => seen.deltas.push(t),
+  };
+
+  dispatchSseBlock('event: tool_status\ndata: {"name": "check_stock"}', handlers);
+  dispatchSseBlock('event: needs_verification\ndata: {"order_id": "DMX-100001"}', handlers);
+  dispatchSseBlock('event: handoff\ndata: {"reason": "explicit_human", "ticket_category": "other"}', handlers);
+  dispatchSseBlock(
+    'event: pending_action\ndata: {"token": "signed-tok", "action": "create_support_ticket", "summary": "Need agent", "category": "other", "priority": "normal", "order_id": null, "expires_at": "2026-12-11T13:00:00Z"}',
+    handlers
+  );
+  const unknownRes = dispatchSseBlock('event: unknown_future_event\ndata: {"foo": "bar"}', handlers);
+  const doneRes = dispatchSseBlock('event: done\ndata: {"status": "complete", "cited": []}', handlers);
+
+  assert.deepEqual(seen.toolStatus, [{ name: "check_stock" }]);
+  assert.deepEqual(seen.needsVerification, [{ order_id: "DMX-100001" }]);
+  assert.deepEqual(seen.handoff, [{ reason: "explicit_human", ticket_category: "other" }]);
+  assert.equal(seen.pendingAction.length, 1);
+  assert.equal(seen.pendingAction[0].token, "signed-tok");
+  assert.deepEqual(unknownRes, { receivedDone: false, receivedErrorEvent: false });
+  assert.deepEqual(doneRes, { receivedDone: true, receivedErrorEvent: false });
+});
+
+test("tool_status text uses calm labels and MessageList shares queued-indicator styling", () => {
+  assert.equal(getToolStatusText("check_stock"), "Checking stock...");
+  assert.equal(getToolStatusText("get_order_status"), "Looking up your order...");
+  assert.equal(getToolStatusText("create_support_ticket"), "Preparing support ticket...");
+  assert.equal(getToolStatusText(null), "");
+
+  const msgListSrc = fs.readFileSync(messageListPath, "utf8");
+  assert.ok(msgListSrc.includes("getToolStatusText(toolStatusName)"));
+  assert.ok(msgListSrc.includes("getQueuedStatusText(queuedWaitSeconds)"));
+  assert.ok(msgListSrc.includes('role="status"'));
+});
+
+test("pending_action state transitions are double-click safe and map token errors cleanly", () => {
+  const initial = createPendingActionState(
+    {
+      token: "tok-123",
+      action: "create_support_ticket",
+      summary: "Billing double charge",
+      category: "payment_issue",
+      priority: "high",
+      order_id: "DMX-100001",
+      expires_at: "2026-12-11T13:00:00Z",
+    },
+    "payment_problem"
+  );
+
+  assert.equal(initial.status, "idle");
+  assert.ok(getHandoffLeadIn(initial.handoffReason).toLowerCase().includes("payment"));
+
+  const firstClick = beginPendingActionTransition(initial, "confirm");
+  assert.equal(firstClick.started, true);
+  assert.equal(firstClick.state?.status, "confirming");
+
+  // Second click while confirming must be ignored (double-click safe)
+  const secondClick = beginPendingActionTransition(firstClick.state, "confirm");
+  assert.equal(secondClick.started, false);
+  const cancelDuringConfirm = beginPendingActionTransition(firstClick.state, "cancel");
+  assert.equal(cancelDuringConfirm.started, false);
+
+  const confirmed = completePendingActionConfirm(firstClick.state, "DMX-T-000001");
+  assert.equal(confirmed?.status, "confirmed");
+  assert.equal(confirmed?.ticketId, "DMX-T-000001");
+  assert.ok(confirmed?.feedbackMessage?.includes("DMX-T-000001"));
+
+  // Further clicks after confirmed or cancelled are blocked
+  assert.equal(beginPendingActionTransition(confirmed, "cancel").started, false);
+  const cancelled = completePendingActionCancel(initial);
+  assert.equal(cancelled?.status, "cancelled");
+  assert.equal(beginPendingActionTransition(cancelled, "confirm").started, false);
+
+  // Error recovery & friendly messages for expired, used, rejected tokens
+  assert.ok(formatActionError(400, "Action token expired.").toLowerCase().includes("expired"));
+  assert.ok(formatActionError(409, "Action token has already been used or cancelled.").toLowerCase().includes("already"));
+  assert.ok(formatActionError(403, "Action belongs to another session.").toLowerCase().includes("invalid"));
+  assert.ok(formatActionError(429).toLowerCase().includes("limit"));
+
+  const errored = failPendingAction(firstClick.state, formatActionError(400), true);
+  assert.equal(errored?.status, "cancelled");
+});
+
+test("verification flow never stores PIN in message list, error text, localStorage, URLs, or console", () => {
+  const secretPin = "918273";
+  const messageList = [];
+
+  // Simulate receiving needs_verification, submitting PIN (not added to messages), and sending follow-up
+  const followUp = buildVerifiedOrderFollowUpMessage("dmx-100001");
+  assert.equal(followUp, "Please check the status of order DMX-100001.");
+  assert.equal(followUp.includes(secretPin), false);
+
+  messageList.push({ id: "u1", role: "user", content: followUp, status: "complete" });
+  const err401 = formatVerificationError(401);
+  const err429 = formatVerificationError(429, 900);
+  assert.equal(err401.includes(secretPin), false);
+  assert.equal(err429.includes(secretPin), false);
+  assert.ok(err429.toLowerCase().includes("wait"));
+  assert.equal(JSON.stringify(messageList).includes(secretPin), false);
+
+  // Inspect frontend components for PIN security, accessibility, and 44px touch targets
+  const formSrc = fs.readFileSync(verificationFormPath, "utf8");
+  const cardSrc = fs.readFileSync(pendingActionCardPath, "utf8");
+  const chipsSrc = fs.readFileSync(suggestionChipsPath, "utf8");
+  const chatAppSrc = fs.readFileSync(chatAppPath, "utf8");
+  const apiSrc = fs.readFileSync(apiPath, "utf8");
+
+  assert.ok(formSrc.includes('type="password"'));
+  assert.ok(formSrc.includes('inputMode="numeric"'));
+  assert.ok(formSrc.includes('autoComplete="off"'));
+  assert.ok(formSrc.includes('setPin("")'), "PIN must be cleared immediately on submit");
+  assert.ok(formSrc.includes("orderIdInputRef.current?.focus()"), "Focus must move to first field");
+  assert.ok(formSrc.includes('aria-describedby={activeError ? "verify-form-error" : undefined}'));
+  assert.ok(formSrc.includes('htmlFor="verify-order-id"'));
+  assert.ok(formSrc.includes('htmlFor="verify-order-pin"'));
+  assert.ok(formSrc.includes("min-h-[44px]"));
+
+  assert.ok(cardSrc.includes("min-h-[44px]"));
+  assert.ok(chipsSrc.includes('"Talk to a person"'));
+  assert.ok(chatAppSrc.includes("chatInputRef.current?.focus()"), "Focus must return to message input");
+
+  for (const src of [formSrc, cardSrc, chatAppSrc, apiSrc]) {
+    assert.equal(src.includes("localStorage"), false);
+    assert.equal(src.includes("sessionStorage"), false);
+    assert.equal(src.includes("console."), false);
+  }
 });

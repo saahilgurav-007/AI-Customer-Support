@@ -82,7 +82,7 @@ def test_config_blank_env_values_fall_back_to_defaults(monkeypatch, tmp_path):
     assert cfg.GEMINI_RPM == 10
     assert cfg.GEMINI_EMBED_RPM == 40
     assert cfg.GEMINI_QUEUE_MAX_WAIT_SECONDS == 20.0
-    assert cfg.SESSION_TOKEN_BUDGET == 20000
+    assert cfg.SESSION_TOKEN_BUDGET == 30000
     assert cfg.GLOBAL_DAILY_REQUEST_CAP == 500
     assert cfg.MAX_CONCURRENT_LLM_CALLS == 3
     assert cfg.HISTORY_TOKEN_BUDGET == 4000

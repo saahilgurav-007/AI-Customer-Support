@@ -2,18 +2,35 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ActionDecisionError,
+  cancelPendingAction,
+  confirmPendingAction,
   fetchSessionToken,
   FRIENDLY_CONNECTION_ERROR,
   RateLimitError,
   SessionExpiredError,
   streamChat,
+  verifyOrder,
+  VerifyOrderError,
 } from "@/lib/api";
 import {
+  beginPendingActionTransition,
+  buildVerifiedOrderFollowUpMessage,
+  completePendingActionCancel,
+  completePendingActionConfirm,
+  createPendingActionState,
   createRetryClientMessageId,
+  failPendingAction,
   formatRateLimitBanner,
+  formatVerificationError,
   resolveSseErrorBanner,
 } from "@/lib/chatUi";
-import { ChatMessageItem, ConnectionStatus } from "@/lib/types";
+import {
+  ChatMessageItem,
+  ConnectionStatus,
+  PendingActionState,
+  VerificationPromptState,
+} from "@/lib/types";
 import { ChatInput } from "./ChatInput";
 import { Header } from "./Header";
 import { MessageList } from "./MessageList";
@@ -34,6 +51,10 @@ export function ChatApp() {
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [queuedWaitSeconds, setQueuedWaitSeconds] = useState<number | null>(null);
+  const [toolStatusName, setToolStatusName] = useState<string | null>(null);
+  const [verificationPrompt, setVerificationPrompt] =
+    useState<VerificationPromptState | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingActionState | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [retryTarget, setRetryTarget] = useState<{
     text: string;
@@ -44,12 +65,25 @@ export function ChatApp() {
 
   const abortRef = useRef<AbortController | null>(null);
   const errorBannerRef = useRef<HTMLDivElement | null>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const wasVerificationOpenRef = useRef(false);
+  const pendingActionLockRef = useRef(false);
+  const handoffReasonRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (bannerError) {
       errorBannerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, [bannerError]);
+
+  useEffect(() => {
+    if (verificationPrompt !== null) {
+      wasVerificationOpenRef.current = true;
+    } else if (wasVerificationOpenRef.current) {
+      wasVerificationOpenRef.current = false;
+      chatInputRef.current?.focus();
+    }
+  }, [verificationPrompt]);
 
   const initSession = useCallback(async (): Promise<string | null> => {
     setStatus("connecting");
@@ -76,8 +110,13 @@ export function ChatApp() {
   const handleNewChat = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    pendingActionLockRef.current = false;
+    handoffReasonRef.current = null;
     setIsStreaming(false);
     setQueuedWaitSeconds(null);
+    setToolStatusName(null);
+    setVerificationPrompt(null);
+    setPendingAction(null);
     setConversationId(null);
     setMessages([]);
     setBannerError(null);
@@ -92,6 +131,8 @@ export function ChatApp() {
       setBannerError(null);
       setRetryTarget(null);
       setQueuedWaitSeconds(null);
+      setToolStatusName(null);
+      handoffReasonRef.current = null;
       const clientMessageId = createRetryClientMessageId(previousClientMessageId, createId);
       const userMsgId = createId();
       const assistantMsgId = createId();
@@ -125,6 +166,25 @@ export function ChatApp() {
             onQueued: (q) => {
               setQueuedWaitSeconds(q.estimated_wait_seconds);
             },
+            onToolStatus: (ts) => {
+              setQueuedWaitSeconds(null);
+              setToolStatusName(ts.name);
+            },
+            onNeedsVerification: (nv) => {
+              setVerificationPrompt({
+                orderId: nv.order_id ?? "",
+                submitting: false,
+                error: null,
+                retryAfter: null,
+              });
+            },
+            onHandoff: (h) => {
+              handoffReasonRef.current = h.reason;
+            },
+            onPendingAction: (pa) => {
+              pendingActionLockRef.current = false;
+              setPendingAction(createPendingActionState(pa, handoffReasonRef.current));
+            },
             onSources: (payload) => {
               setQueuedWaitSeconds(null);
               setMessages((prev) =>
@@ -136,6 +196,7 @@ export function ChatApp() {
             onDelta: (delta) => {
               if (blockedByGuard) return;
               setQueuedWaitSeconds(null);
+              setToolStatusName(null);
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId ? { ...m, content: m.content + delta } : m
@@ -144,6 +205,7 @@ export function ChatApp() {
             },
             onDone: (done) => {
               setQueuedWaitSeconds(null);
+              setToolStatusName(null);
               if (blockedByGuard) {
                 setMessages((prev) =>
                   prev.map((m) =>
@@ -170,6 +232,7 @@ export function ChatApp() {
             },
             onErrorEvent: (errEv) => {
               setQueuedWaitSeconds(null);
+              setToolStatusName(null);
               const isOutputBlocked = errEv.code === "output_blocked";
               if (isOutputBlocked) {
                 blockedByGuard = true;
@@ -255,6 +318,7 @@ export function ChatApp() {
       } finally {
         setIsStreaming(false);
         setQueuedWaitSeconds(null);
+        setToolStatusName(null);
         if (abortRef.current === controller) {
           abortRef.current = null;
         }
@@ -262,6 +326,127 @@ export function ChatApp() {
     },
     [token, conversationId, initSession]
   );
+
+  const handleVerifySubmit = useCallback(
+    async (orderId: string, pin: string) => {
+      const activeToken = token ?? (await initSession());
+      if (!activeToken) return;
+
+      setVerificationPrompt((prev) =>
+        prev
+          ? { ...prev, orderId, submitting: true, error: null, retryAfter: null }
+          : { orderId, submitting: true, error: null, retryAfter: null }
+      );
+
+      try {
+        const result = await verifyOrder({ token: activeToken, orderId, pin });
+        setVerificationPrompt(null);
+        void sendMessage(buildVerifiedOrderFollowUpMessage(result.order_id));
+      } catch (err) {
+        if (err instanceof SessionExpiredError) {
+          await initSession();
+          setVerificationPrompt((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  submitting: false,
+                  error: "Your session refreshed. Please re-enter your PIN and submit again.",
+                  retryAfter: null,
+                }
+              : null
+          );
+          return;
+        }
+        if (err instanceof VerifyOrderError) {
+          setVerificationPrompt((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  submitting: false,
+                  error: err.message,
+                  retryAfter: err.retryAfter ?? null,
+                }
+              : null
+          );
+          return;
+        }
+        setVerificationPrompt((prev) =>
+          prev
+            ? {
+                ...prev,
+                submitting: false,
+                error: formatVerificationError(0),
+                retryAfter: null,
+              }
+            : null
+        );
+      }
+    },
+    [token, initSession, sendMessage]
+  );
+
+  const handleVerifyCancel = useCallback(() => {
+    setVerificationPrompt(null);
+  }, []);
+
+  const handleActionDecision = useCallback(
+    async (mode: "confirm" | "cancel") => {
+      if (pendingActionLockRef.current || !pendingAction) return;
+      const transition = beginPendingActionTransition(pendingAction, mode);
+      if (!transition.started || !transition.state) return;
+
+      pendingActionLockRef.current = true;
+      setPendingAction(transition.state);
+      const actionToken = pendingAction.token;
+
+      try {
+        const activeToken = token ?? (await initSession());
+        if (!activeToken) {
+          setPendingAction((prev) =>
+            failPendingAction(prev, FRIENDLY_CONNECTION_ERROR, false)
+          );
+          return;
+        }
+        if (mode === "confirm") {
+          const res = await confirmPendingAction({ token: activeToken, actionToken });
+          setPendingAction((prev) => completePendingActionConfirm(prev, res.ticket_id));
+        } else {
+          await cancelPendingAction({ token: activeToken, actionToken });
+          setPendingAction((prev) => completePendingActionCancel(prev));
+        }
+      } catch (err) {
+        if (err instanceof SessionExpiredError) {
+          await initSession();
+          setPendingAction((prev) =>
+            failPendingAction(
+              prev,
+              "Your session expired. Please ask again to create a new support ticket.",
+              true
+            )
+          );
+          return;
+        }
+        if (err instanceof ActionDecisionError) {
+          setPendingAction((prev) => failPendingAction(prev, err.message, err.terminal));
+          return;
+        }
+        setPendingAction((prev) =>
+          failPendingAction(prev, FRIENDLY_CONNECTION_ERROR, false)
+        );
+      } finally {
+        pendingActionLockRef.current = false;
+      }
+    },
+    [pendingAction, token, initSession]
+  );
+
+  const handleConfirmAction = useCallback(() => {
+    void handleActionDecision("confirm");
+  }, [handleActionDecision]);
+
+  const handleCancelAction = useCallback(() => {
+    void handleActionDecision("cancel");
+  }, [handleActionDecision]);
 
   const handleRetry = useCallback(() => {
     if (!retryTarget) {
@@ -280,7 +465,7 @@ export function ChatApp() {
 
   return (
     <div
-      className="mx-auto flex flex-col h-dvh w-full max-w-2xl sm:border-x"
+      className="mx-auto flex flex-col h-dvh w-full max-w-2xl overflow-x-hidden sm:border-x"
       style={{
         backgroundColor: "var(--background)",
         borderColor: "var(--border)",
@@ -296,6 +481,13 @@ export function ChatApp() {
         messages={messages}
         isStreaming={isStreaming}
         queuedWaitSeconds={queuedWaitSeconds}
+        toolStatusName={toolStatusName}
+        verificationPrompt={verificationPrompt}
+        onVerifySubmit={handleVerifySubmit}
+        onVerifyCancel={handleVerifyCancel}
+        pendingAction={pendingAction}
+        onConfirmAction={handleConfirmAction}
+        onCancelAction={handleCancelAction}
         onSelectSuggestion={sendMessage}
         suggestionsDisabled={status === "connecting" || isStreaming}
       />
@@ -330,6 +522,7 @@ export function ChatApp() {
         onSend={sendMessage}
         disabled={status === "connecting"}
         isStreaming={isStreaming}
+        inputRef={chatInputRef}
       />
     </div>
   );

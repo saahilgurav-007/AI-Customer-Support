@@ -1,3 +1,5 @@
+FICTIONAL TEST DATA - not real credentials
+
 # Synthetic Demo Store Data (Fictional — For Testers Only)
 
 > **Disclaimer:** All products, stock notes, order IDs, tracking numbers, and 6-digit PINs below are completely fictional demo data created for local testing.
