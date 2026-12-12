@@ -259,14 +259,11 @@ def ingest_corpus(
     approved_uploads_to_index: list[tuple[UploadedDocument, list[TextChunk]]] = []
     if reindex and not dry_run:
         with session_factory() as db:
-            db.execute(delete(DocumentRecord))
-            db.execute(delete(IndexMeta))
             approved_uploads = (
                 db.execute(select(UploadedDocument).where(UploadedDocument.status == "approved"))
                 .scalars()
                 .all()
             )
-            db.commit()
         for upl in approved_uploads:
             parsed_upl = ParsedDocument(
                 meta=DocumentMeta(
@@ -415,8 +412,11 @@ def ingest_corpus(
     for doc_id in removed_doc_ids:
         vector_store.delete_by_doc_id(doc_id)
 
-    # Persist metadata in SQLite
+    # Persist metadata in SQLite (only after embedding & Qdrant updates succeed)
     with session_factory() as db:
+        if reindex:
+            db.execute(delete(DocumentRecord))
+            db.execute(delete(IndexMeta))
         if meta is None and vector_size is not None and normalized is not None:
             db.add(
                 IndexMeta(

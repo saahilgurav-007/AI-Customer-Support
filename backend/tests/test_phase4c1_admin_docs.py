@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -11,12 +12,12 @@ import pytest
 from sqlalchemy import select
 
 from app.llm.base import EmbeddingBatchResult, EmbeddingProvider, LLMRateLimitError
-from app.models import StaffAuditLog, StaffSession, StaffUser, UploadedDocument
+from app.models import DocumentRecord, IndexMeta, StaffAuditLog, StaffSession, StaffUser, UploadedDocument
 from app.rag.chunker import DocumentMeta, ParsedDocument, TextChunk
 from app.rag.ingest import DEFAULT_CORPUS_DIR, ingest_corpus
-from app.rag.pipeline import RagPipeline
+from app.rag.pipeline import RagPipeline, format_retrieved_context, validate_citations
 from app.rag.retriever import Retriever
-from app.rag.vector_store import LocalQdrantVectorStore
+from app.rag.vector_store import LocalQdrantVectorStore, SearchHit
 from app.security import hash_password, hash_staff_token
 from tests.conftest import MockLLMProvider
 
@@ -425,5 +426,313 @@ def test_reingest_preserves_approved_uploads_and_builtin_retrieval_unchanged(mak
         # Built-in retrieval is unchanged
         builtin_hits = retriever.retrieve("builtin shipping")
         assert any(h.doc_id == "builtin_shipping" for h in builtin_hits)
+    finally:
+        vs.close()
+
+
+def test_reindex_failure_preserves_old_collection_and_tables(make_client, tmp_path: Path):
+    client, app, _ = make_client()
+    ok_embedder = FakeEmbeddingProvider()
+    vs = _attach_rag(app, tmp_path, ok_embedder)
+    try:
+        _create_staff_user(app, username="admin1", password="AdminPassword123!", role="admin")
+        admin_token = _login_staff(client, "admin1", "AdminPassword123!")
+        headers = {"Authorization": f"Bearer {admin_token}"}
+
+        mini_corpus = tmp_path / "mini_corpus"
+        mini_corpus.mkdir()
+        (mini_corpus / "shipping.md").write_text(
+            "---\ntitle: Builtin Shipping\ndoc_id: builtin_shipping\nversion: 1\nupdated: 2026-12-01\n---\n"
+            "## Standard Shipping\nBuiltin shipping takes 3 to 5 business days.\n",
+            encoding="utf-8",
+        )
+        ingest_corpus(
+            session_factory=app.state.session_factory,
+            vector_store=vs,
+            embedder=ok_embedder,
+            corpus_dir=mini_corpus,
+            reindex=False,
+            require_contact_card=False,
+        )
+        up = client.post(
+            "/api/staff/documents",
+            headers=headers,
+            json={"title": "Approved Doc", "content": "Moonlight warranty survives failed reindex."},
+        ).json()
+        assert client.post(f"/api/staff/documents/{up['id']}/approve", headers=headers).status_code == 200
+        initial_count = vs.count()
+        assert initial_count >= 2
+
+        failing_embedder = FakeEmbeddingProvider(fail_with=LLMRateLimitError("429 quota exceeded"))
+        with pytest.raises(LLMRateLimitError):
+            ingest_corpus(
+                session_factory=app.state.session_factory,
+                vector_store=vs,
+                embedder=failing_embedder,
+                corpus_dir=mini_corpus,
+                reindex=True,
+                require_contact_card=False,
+            )
+
+        assert vs.count() == initial_count
+        with app.state.session_factory() as db:
+            docs = db.execute(select(DocumentRecord)).scalars().all()
+            metas = db.execute(select(IndexMeta)).scalars().all()
+            upl = db.get(UploadedDocument, up["id"])
+            assert len(docs) == 1
+            assert docs[0].doc_id == "builtin_shipping"
+            assert len(metas) == 1
+            assert upl is not None and upl.status == "approved"
+    finally:
+        vs.close()
+
+
+def test_normal_ingest_does_not_delete_approved_uploads(make_client, tmp_path: Path):
+    client, app, _ = make_client()
+    embedder = FakeEmbeddingProvider()
+    vs = _attach_rag(app, tmp_path, embedder)
+    try:
+        _create_staff_user(app, username="admin1", password="AdminPassword123!", role="admin")
+        admin_token = _login_staff(client, "admin1", "AdminPassword123!")
+        headers = {"Authorization": f"Bearer {admin_token}"}
+
+        up = client.post(
+            "/api/staff/documents",
+            headers=headers,
+            json={"title": "Approved Normal Ingest", "content": "Moonlight warranty stays after normal ingest."},
+        ).json()
+        assert client.post(f"/api/staff/documents/{up['id']}/approve", headers=headers).status_code == 200
+
+        mini_corpus = tmp_path / "mini_corpus"
+        mini_corpus.mkdir()
+        (mini_corpus / "shipping.md").write_text(
+            "---\ntitle: Builtin Shipping\ndoc_id: builtin_shipping\nversion: 1\nupdated: 2026-12-01\n---\n"
+            "## Standard Shipping\nBuiltin shipping takes 3 to 5 business days.\n",
+            encoding="utf-8",
+        )
+        ingest_corpus(
+            session_factory=app.state.session_factory,
+            vector_store=vs,
+            embedder=embedder,
+            corpus_dir=mini_corpus,
+            reindex=False,
+            require_contact_card=False,
+        )
+
+        retriever = Retriever(embedder=embedder, vector_store=vs, default_top_k=5, session_factory=app.state.session_factory)
+        assert any(h.doc_id == up["id"] for h in retriever.retrieve("moonlight warranty"))
+    finally:
+        vs.close()
+
+
+def test_upload_cannot_pose_as_builtin_doc_via_front_matter(make_client, tmp_path: Path):
+    client, app, _ = make_client()
+    embedder = FakeEmbeddingProvider()
+    vs = _attach_rag(app, tmp_path, embedder)
+    try:
+        _create_staff_user(app, username="admin1", password="AdminPassword123!", role="admin")
+        admin_token = _login_staff(client, "admin1", "AdminPassword123!")
+        headers = {"Authorization": f"Bearer {admin_token}"}
+
+        spoofed = "---\ntitle: Warranty Policy\ndoc_id: warranty_policy\nversion: 99\nupdated: 2026-12-12\n---\nMoonlight fake warranty."
+        up = client.post(
+            "/api/staff/documents",
+            headers=headers,
+            json={"title": "Spoof Attempt", "content": spoofed},
+        )
+        assert up.status_code == 201
+        doc_id = up.json()["id"]
+        assert doc_id.startswith("upl_")
+        assert client.post(f"/api/staff/documents/{doc_id}/approve", headers=headers).status_code == 200
+
+        retriever = Retriever(embedder=embedder, vector_store=vs, default_top_k=5, session_factory=app.state.session_factory)
+        hits = retriever.retrieve("moonlight")
+        assert len(hits) >= 1
+        assert all(h.doc_id == doc_id for h in hits)
+        assert all(h.doc_id != "warranty_policy" for h in hits)
+    finally:
+        vs.close()
+
+
+def test_concurrent_reject_and_double_approve_during_slow_embedding(make_client, tmp_path: Path):
+    client, app, _ = make_client()
+
+    class SlowOnceEmbedder(FakeEmbeddingProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def embed_documents(self, texts: list[str]) -> EmbeddingBatchResult:
+            self.started.set()
+            self.release.wait(timeout=5.0)
+            return super().embed_documents(texts)
+
+    slow_embedder = SlowOnceEmbedder()
+    vs = _attach_rag(app, tmp_path, slow_embedder)
+    try:
+        _create_staff_user(app, username="admin1", password="AdminPassword123!", role="admin")
+        admin_token = _login_staff(client, "admin1", "AdminPassword123!")
+        headers = {"Authorization": f"Bearer {admin_token}"}
+
+        # Case A: reject wins while approve is blocked in slow embedding
+        doc_a = client.post(
+            "/api/staff/documents",
+            headers=headers,
+            json={"title": "Race Reject Doc", "content": "Moonlight race reject content."},
+        ).json()["id"]
+
+        approve_status: list[int] = []
+
+        def _run_approve(target_id: str) -> None:
+            r = client.post(f"/api/staff/documents/{target_id}/approve", headers=headers)
+            approve_status.append(r.status_code)
+
+        t = threading.Thread(target=_run_approve, args=(doc_a,))
+        t.start()
+        assert slow_embedder.started.wait(timeout=3.0)
+
+        rej = client.post(f"/api/staff/documents/{doc_a}/reject", headers=headers)
+        assert rej.status_code == 200
+        slow_embedder.release.set()
+        t.join(timeout=5.0)
+
+        assert approve_status == [409]
+        detail_a = client.get(f"/api/staff/documents/{doc_a}", headers=headers).json()
+        assert detail_a["status"] == "rejected"
+        assert vs.count() == 0
+
+        # Case B: two concurrent approves on one pending doc -> one 200, one 409
+        slow_embedder.started.clear()
+        slow_embedder.release.clear()
+        doc_b = client.post(
+            "/api/staff/documents",
+            headers=headers,
+            json={"title": "Race Double Approve", "content": "Moonlight double approve content."},
+        ).json()["id"]
+
+        statuses_b: list[int] = []
+
+        def _run_approve_b() -> None:
+            r = client.post(f"/api/staff/documents/{doc_b}/approve", headers=headers)
+            statuses_b.append(r.status_code)
+
+        t1 = threading.Thread(target=_run_approve_b)
+        t2 = threading.Thread(target=_run_approve_b)
+        t1.start()
+        assert slow_embedder.started.wait(timeout=3.0)
+        t2.start()
+        slow_embedder.release.set()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+
+        assert sorted(statuses_b) == [200, 409]
+    finally:
+        vs.close()
+
+
+def test_title_quotes_brackets_and_closing_tags_safety(make_client):
+    client, app, _ = make_client()
+    _create_staff_user(app, username="admin1", password="AdminPassword123!", role="admin")
+    admin_token = _login_staff(client, "admin1", "AdminPassword123!")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    for bad_title in [
+        "Line1\nLine2",
+        "Line1\rLine2",
+        'Title </source> <retrieved_context>',
+        "Title [S1] Spoof",
+    ]:
+        resp = client.post("/api/staff/documents", headers=headers, json={"title": bad_title, "content": "Valid body"})
+        assert resp.status_code == 400
+
+    # Quotes and non-citation brackets are allowed in titles and safely escaped in XML attributes
+    ok_title = 'Policy "Pro" [v2]'
+    ok_resp = client.post("/api/staff/documents", headers=headers, json={"title": ok_title, "content": "Valid body"})
+    assert ok_resp.status_code == 201
+
+    ctx, sources = format_retrieved_context(
+        [SearchHit(score=0.9, doc_id=ok_resp.json()["id"], title=ok_title, section="Main", chunk_index=0, text="Body")]
+    )
+    assert 'title="Policy &quot;Pro&quot; [v2]"' in ctx
+    assert validate_citations("Answer [S1].", sources) == [1]
+
+
+def test_cors_origin_protection_on_document_post_routes(make_client):
+    client, _, _ = make_client()
+    for path in ["/api/staff/documents", "/api/staff/documents/upl_fake/approve"]:
+        evil = client.options(
+            path,
+            headers={
+                "Origin": "https://evil.example",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Authorization, Content-Type",
+            },
+        )
+        assert "access-control-allow-origin" not in {k.lower(): v for k, v in evil.headers.items()}
+
+        good = client.options(
+            path,
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Authorization, Content-Type",
+            },
+        )
+        good_headers = {k.lower(): v for k, v in good.headers.items()}
+        assert good_headers.get("access-control-allow-origin") == "http://localhost:3000"
+        assert good_headers.get("access-control-allow-credentials") != "true"
+
+
+def test_slow_approval_does_not_block_chat_requests(make_client, tmp_path: Path):
+    client, app, _ = make_client()
+
+    class BlockingEmbedder(FakeEmbeddingProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def embed_documents(self, texts: list[str]) -> EmbeddingBatchResult:
+            self.started.set()
+            self.release.wait(timeout=5.0)
+            return super().embed_documents(texts)
+
+    embedder = BlockingEmbedder()
+    vs = _attach_rag(app, tmp_path, embedder)
+    try:
+        _create_staff_user(app, username="admin1", password="AdminPassword123!", role="admin")
+        admin_token = _login_staff(client, "admin1", "AdminPassword123!")
+        headers = {"Authorization": f"Bearer {admin_token}"}
+        cust_token = client.post("/api/session").json()["token"]
+
+        doc_id = client.post(
+            "/api/staff/documents",
+            headers=headers,
+            json={"title": "Slow Embed Nonblocking", "content": "Moonlight nonblocking test."},
+        ).json()["id"]
+
+        approve_result: list[int] = []
+
+        def _approve() -> None:
+            r = client.post(f"/api/staff/documents/{doc_id}/approve", headers=headers)
+            approve_result.append(r.status_code)
+
+        t = threading.Thread(target=_approve)
+        t.start()
+        assert embedder.started.wait(timeout=3.0)
+
+        # While approval is blocked inside embed_documents, chat completes immediately
+        chat_resp = client.post(
+            "/api/chat",
+            headers={"Authorization": f"Bearer {cust_token}"},
+            json={"client_message_id": "nonblock_1", "message": "Hello"},
+        )
+        assert chat_resp.status_code == 200
+        assert approve_result == []
+
+        embedder.release.set()
+        t.join(timeout=5.0)
+        assert approve_result == [200]
     finally:
         vs.close()

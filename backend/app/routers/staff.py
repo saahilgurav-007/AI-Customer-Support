@@ -655,14 +655,14 @@ def staff_approve_document(
     session_factory = request.app.state.session_factory
     client_ip = request.client.host if request.client else "unknown"
     ip_hashed = hash_ip(client_ip, settings.SESSION_SECRET)
-    now = datetime.now(timezone.utc)
+    norm_id = doc_id.strip()
 
     rag_pipeline = getattr(request.app.state, "rag_pipeline", None)
     embedder = rag_pipeline.embedder if rag_pipeline is not None else None
     vector_store = rag_pipeline.vector_store if rag_pipeline is not None else None
 
     with session_factory() as db:
-        doc = db.get(UploadedDocument, doc_id.strip())
+        doc = db.get(UploadedDocument, norm_id)
         if doc is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
         if doc.status != "pending":
@@ -675,65 +675,89 @@ def staff_approve_document(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Embedding or vector store service unavailable.",
             )
+        doc_title = doc.title
+        doc_content = doc.content
+        doc_hash = doc.content_hash
+        doc_created_date = doc.created_at.date().isoformat()
 
-        parsed = ParsedDocument(
-            meta=DocumentMeta(
-                title=doc.title,
-                doc_id=doc.id,
-                version=1,
-                updated=doc.created_at.date().isoformat(),
-                superseded=False,
-            ),
-            body=doc.content,
-            path=f"uploaded:{doc.id}",
-            content_hash=doc.content_hash,
+    parsed = ParsedDocument(
+        meta=DocumentMeta(
+            title=doc_title,
+            doc_id=norm_id,
+            version=1,
+            updated=doc_created_date,
+            superseded=False,
+        ),
+        body=doc_content,
+        path=f"uploaded:{norm_id}",
+        content_hash=doc_hash,
+    )
+    chunks = chunk_document(parsed)
+    if not chunks:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Document produced no indexable chunks.",
         )
-        chunks = chunk_document(parsed)
-        if not chunks:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Document produced no indexable chunks.",
-            )
 
-        texts = [format_chunk_for_embedding(c) for c in chunks]
-        try:
-            batch_res = embedder.embed_documents(texts)
-            if len(batch_res.vectors) != len(chunks) or batch_res.vector_size <= 0:
-                raise RuntimeError("Invalid embedding response")
-        except Exception as exc:
-            logger.warning(
-                "Document approval embedding failed for doc_id=%s: %s",
-                doc.id,
-                sanitize_error_text(str(exc)),
-            )
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Embedding service failed; document remains pending.",
-            ) from None
+    texts = [format_chunk_for_embedding(c) for c in chunks]
+    try:
+        batch_res = embedder.embed_documents(texts)
+        if len(batch_res.vectors) != len(chunks) or batch_res.vector_size <= 0:
+            raise RuntimeError("Invalid embedding response")
+    except Exception as exc:
+        logger.warning(
+            "Document approval embedding failed for doc_id=%s: %s",
+            norm_id,
+            sanitize_error_text(str(exc)),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Embedding service failed; document remains pending.",
+        ) from None
 
+    try:
+        vector_store.ensure_collection(vector_size=batch_res.vector_size, recreate=False)
+        vector_store.upsert_chunks(chunks, batch_res.vectors, version=1)
+    except Exception as exc:
+        logger.warning(
+            "Document approval vector upsert failed for doc_id=%s: %s",
+            norm_id,
+            sanitize_error_text(str(exc)),
+        )
         try:
-            vector_store.ensure_collection(vector_size=batch_res.vector_size, recreate=False)
-            vector_store.upsert_chunks(chunks, batch_res.vectors, version=1)
-        except Exception as exc:
-            logger.warning(
-                "Document approval vector upsert failed for doc_id=%s: %s",
-                doc.id,
-                sanitize_error_text(str(exc)),
+            vector_store.delete_by_doc_id(norm_id)
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Vector indexing failed; document remains pending.",
+        ) from None
+
+    now = datetime.now(timezone.utc)
+    with session_factory() as db:
+        res = db.execute(
+            update(UploadedDocument)
+            .where(UploadedDocument.id == norm_id, UploadedDocument.status == "pending")
+            .values(
+                status="approved",
+                chunk_count=len(chunks),
+                reviewed_by=principal.user_id,
+                reviewed_by_username=principal.username,
+                reviewed_at=now,
             )
+        )
+        if res.rowcount != 1:
+            db.rollback()
             try:
-                vector_store.delete_by_doc_id(doc.id)
+                vector_store.delete_by_doc_id(norm_id)
             except Exception:
                 pass
+            current = db.get(UploadedDocument, norm_id)
+            curr_status = current.status if current is not None else "unknown"
             raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Vector indexing failed; document remains pending.",
-            ) from None
-
-        doc.status = "approved"
-        doc.chunk_count = len(chunks)
-        doc.reviewed_by = principal.user_id
-        doc.reviewed_by_username = principal.username
-        doc.reviewed_at = now
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot approve document with status '{curr_status}'.",
+            )
         _record_audit(
             db,
             staff_user_id=principal.user_id,
@@ -741,12 +765,14 @@ def staff_approve_document(
             event_type="doc_approve",
             ip_hash=ip_hashed,
             target_type="uploaded_document",
-            target_id=doc.id,
-            detail={"title": doc.title, "chunks": str(len(chunks))},
+            target_id=norm_id,
+            detail={"title": doc_title, "chunks": str(len(chunks))},
             now=now,
         )
         db.commit()
-        return _serialize_uploaded_doc(doc, include_content=False)
+        updated_doc = db.get(UploadedDocument, norm_id)
+        assert updated_doc is not None
+        return _serialize_uploaded_doc(updated_doc, include_content=False)
 
 
 @router.post("/documents/{doc_id}/reject")
@@ -760,20 +786,30 @@ def staff_reject_document(
     client_ip = request.client.host if request.client else "unknown"
     ip_hashed = hash_ip(client_ip, settings.SESSION_SECRET)
     now = datetime.now(timezone.utc)
+    norm_id = doc_id.strip()
 
     with session_factory() as db:
-        doc = db.get(UploadedDocument, doc_id.strip())
+        doc = db.get(UploadedDocument, norm_id)
         if doc is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
-        if doc.status != "pending":
+        res = db.execute(
+            update(UploadedDocument)
+            .where(UploadedDocument.id == norm_id, UploadedDocument.status == "pending")
+            .values(
+                status="rejected",
+                reviewed_by=principal.user_id,
+                reviewed_by_username=principal.username,
+                reviewed_at=now,
+            )
+        )
+        if res.rowcount != 1:
+            db.rollback()
+            current = db.get(UploadedDocument, norm_id)
+            curr_status = current.status if current is not None else doc.status
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot reject document with status '{doc.status}'.",
+                detail=f"Cannot reject document with status '{curr_status}'.",
             )
-        doc.status = "rejected"
-        doc.reviewed_by = principal.user_id
-        doc.reviewed_by_username = principal.username
-        doc.reviewed_at = now
         _record_audit(
             db,
             staff_user_id=principal.user_id,
@@ -781,12 +817,14 @@ def staff_reject_document(
             event_type="doc_reject",
             ip_hash=ip_hashed,
             target_type="uploaded_document",
-            target_id=doc.id,
+            target_id=norm_id,
             detail={"title": doc.title},
             now=now,
         )
         db.commit()
-        return _serialize_uploaded_doc(doc, include_content=False)
+        updated_doc = db.get(UploadedDocument, norm_id)
+        assert updated_doc is not None
+        return _serialize_uploaded_doc(updated_doc, include_content=False)
 
 
 @router.post("/documents/{doc_id}/revoke")
@@ -800,24 +838,34 @@ def staff_revoke_document(
     client_ip = request.client.host if request.client else "unknown"
     ip_hashed = hash_ip(client_ip, settings.SESSION_SECRET)
     now = datetime.now(timezone.utc)
+    norm_id = doc_id.strip()
 
     rag_pipeline = getattr(request.app.state, "rag_pipeline", None)
     vector_store = rag_pipeline.vector_store if rag_pipeline is not None else None
 
     with session_factory() as db:
-        doc = db.get(UploadedDocument, doc_id.strip())
+        doc = db.get(UploadedDocument, norm_id)
         if doc is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
-        if doc.status != "approved":
+        res = db.execute(
+            update(UploadedDocument)
+            .where(UploadedDocument.id == norm_id, UploadedDocument.status == "approved")
+            .values(
+                status="revoked",
+                revoked_by=principal.user_id,
+                revoked_by_username=principal.username,
+                revoked_at=now,
+                chunk_count=0,
+            )
+        )
+        if res.rowcount != 1:
+            db.rollback()
+            current = db.get(UploadedDocument, norm_id)
+            curr_status = current.status if current is not None else doc.status
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot revoke document with status '{doc.status}'.",
+                detail=f"Cannot revoke document with status '{curr_status}'.",
             )
-        doc.status = "revoked"
-        doc.revoked_by = principal.user_id
-        doc.revoked_by_username = principal.username
-        doc.revoked_at = now
-        doc.chunk_count = 0
         _record_audit(
             db,
             staff_user_id=principal.user_id,
@@ -825,20 +873,22 @@ def staff_revoke_document(
             event_type="doc_revoke",
             ip_hash=ip_hashed,
             target_type="uploaded_document",
-            target_id=doc.id,
+            target_id=norm_id,
             detail={"title": doc.title},
             now=now,
         )
         db.commit()
-        serialized = _serialize_uploaded_doc(doc, include_content=False)
+        updated_doc = db.get(UploadedDocument, norm_id)
+        assert updated_doc is not None
+        serialized = _serialize_uploaded_doc(updated_doc, include_content=False)
 
     if vector_store is not None:
         try:
-            vector_store.delete_by_doc_id(doc.id)
+            vector_store.delete_by_doc_id(norm_id)
         except Exception as exc:
             logger.warning(
                 "Failed to delete vectors for revoked doc_id=%s: %s",
-                doc.id,
+                norm_id,
                 sanitize_error_text(str(exc)),
             )
 
