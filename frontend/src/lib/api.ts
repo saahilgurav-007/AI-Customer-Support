@@ -4,6 +4,7 @@ import {
   formatVerificationError,
   FRIENDLY_CONNECTION_ERROR,
   FRIENDLY_RATE_LIMIT_ERROR,
+  parseRetryAfterSeconds,
   SseDispatchHandlers,
 } from "./chatUi";
 import { PendingActionPayload, RateLimitErrorInfo } from "./types";
@@ -130,10 +131,16 @@ export async function streamChat(
   }
 
   if (res.status === 429) {
-    const retryHeader = Number(res.headers.get("Retry-After") || "5");
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      // ignore
+    }
+    const retryAfter = parseRetryAfterSeconds(res.headers.get("Retry-After"), body) ?? 5;
     throw new RateLimitError({
       message: FRIENDLY_RATE_LIMIT_ERROR,
-      retryAfter: Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : 5,
+      retryAfter,
     });
   }
 
@@ -219,20 +226,13 @@ export async function verifyOrder(params: {
   }
 
   if (res.status === 429) {
-    const retryHeader = Number(res.headers.get("Retry-After") || "0");
-    let retryBody = 0;
+    let body: unknown = null;
     try {
-      const body = await res.json();
-      if (typeof body?.retry_after === "number") retryBody = body.retry_after;
+      body = await res.json();
     } catch {
       // ignore
     }
-    const retryAfter =
-      Number.isFinite(retryHeader) && retryHeader > 0
-        ? retryHeader
-        : retryBody > 0
-          ? retryBody
-          : undefined;
+    const retryAfter = parseRetryAfterSeconds(res.headers.get("Retry-After"), body);
     throw new VerifyOrderError(429, formatVerificationError(429, retryAfter), retryAfter);
   }
 

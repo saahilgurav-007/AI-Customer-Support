@@ -204,6 +204,28 @@ def test_brute_force_lockout_and_timing_safe_compare(tmp_path: Path) -> None:
     assert r_nonexistent.json()["detail"] == "Invalid order ID or PIN."
 
 
+def test_cors_exposes_retry_after_on_verify_429(tmp_path: Path) -> None:
+    client, _, _, _ = _seeded_app(tmp_path)
+    tok = client.post("/api/session").json()["token"]
+    for _ in range(5):
+        r = client.post(
+            "/api/orders/verify",
+            headers={"Authorization": f"Bearer {tok}", "Origin": "http://localhost:3000"},
+            json={"order_id": "DMX-100001", "pin": "000000"},
+        )
+        assert r.status_code == 401
+
+    r_429 = client.post(
+        "/api/orders/verify",
+        headers={"Authorization": f"Bearer {tok}", "Origin": "http://localhost:3000"},
+        json={"order_id": "DMX-100001", "pin": "000000"},
+    )
+    assert r_429.status_code == 429
+    assert "Retry-After" in r_429.headers
+    expose_hdr = r_429.headers.get("Access-Control-Expose-Headers", "")
+    assert "Retry-After" in [h.strip() for h in expose_hdr.split(",") if h.strip()]
+
+
 def test_pin_never_in_logs_db_sse_or_tool_results(tmp_path: Path, caplog) -> None:
     client, app, provider, _ = _seeded_app(tmp_path)
     tok = client.post("/api/session").json()["token"]

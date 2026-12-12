@@ -22,8 +22,10 @@ import {
   getHandoffLeadIn,
   getQueuedStatusText,
   getToolStatusText,
+  parseRetryAfterSeconds,
   parseSseBlock,
   resolveSseErrorBanner,
+  resolveVerificationSessionRefresh,
 } from "../src/lib/chatUi.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -218,4 +220,42 @@ test("verification flow never stores PIN in message list, error text, localStora
     assert.equal(src.includes("sessionStorage"), false);
     assert.equal(src.includes("console."), false);
   }
+});
+
+test("verification handles all failure states and resets stale conversationId on session refresh", () => {
+  // 1. All verification failure types map to visible, accurate user messages
+  assert.ok(formatVerificationError(401).toLowerCase().includes("order id and pin"));
+  assert.ok(formatVerificationError(429, 900).toLowerCase().includes("15 minutes"));
+  assert.ok(formatVerificationError(429, 3600).toLowerCase().includes("60 minutes"));
+  assert.equal(formatVerificationError(0), FRIENDLY_CONNECTION_ERROR);
+  assert.equal(formatVerificationError(500), FRIENDLY_CONNECTION_ERROR);
+
+  // 2. Session refresh helper distinguishes successful refresh from failed refresh
+  const refreshedOk = resolveVerificationSessionRefresh("new-tok");
+  assert.equal(refreshedOk.refreshed, true);
+  assert.ok(refreshedOk.error.toLowerCase().includes("session refreshed"));
+
+  const refreshedFail = resolveVerificationSessionRefresh(null);
+  assert.equal(refreshedFail.refreshed, false);
+  assert.equal(refreshedFail.error, FRIENDLY_CONNECTION_ERROR);
+
+  // 3. Retry-After parser falls back to JSON body.retry_after when header is absent
+  assert.equal(parseRetryAfterSeconds("12", { retry_after: 90 }), 12);
+  assert.equal(parseRetryAfterSeconds(null, { retry_after: 900 }), 900);
+  assert.equal(parseRetryAfterSeconds(null, {}), undefined);
+
+  // 4. ChatApp must clear stale conversationId when initSession refreshes session and on stream retry
+  const chatAppSrc = fs.readFileSync(chatAppPath, "utf8");
+  const initSessionBlock = chatAppSrc.slice(
+    chatAppSrc.indexOf("const initSession = useCallback"),
+    chatAppSrc.indexOf("useEffect(() => {\n    initSession()")
+  );
+  assert.ok(
+    initSessionBlock.includes("setConversationId(null)"),
+    "initSession must clear stale conversationId when issuing a new session token"
+  );
+  assert.ok(
+    chatAppSrc.includes("await runStream(refreshed, null)"),
+    "SessionExpiredError retry in sendMessage must not reuse the expired session's conversationId"
+  );
 });

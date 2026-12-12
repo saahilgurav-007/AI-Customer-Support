@@ -24,6 +24,7 @@ import {
   formatRateLimitBanner,
   formatVerificationError,
   resolveSseErrorBanner,
+  resolveVerificationSessionRefresh,
 } from "@/lib/chatUi";
 import {
   ChatMessageItem,
@@ -90,6 +91,7 @@ export function ChatApp() {
     try {
       const res = await fetchSessionToken();
       setToken(res.token);
+      setConversationId(null);
       setStatus("ready");
       setBannerError(null);
       return res.token;
@@ -144,15 +146,16 @@ export function ChatApp() {
       ]);
       setIsStreaming(true);
 
+      abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
 
-      const runStream = async (tok: string) => {
+      const runStream = async (tok: string, convId: string | null) => {
         let blockedByGuard = false;
         await streamChat(
           {
             token: tok,
-            conversationId,
+            conversationId: convId,
             clientMessageId,
             message: text,
             signal: controller.signal,
@@ -264,12 +267,12 @@ export function ChatApp() {
 
       try {
         try {
-          await runStream(activeToken);
+          await runStream(activeToken, conversationId);
         } catch (err) {
           if (err instanceof SessionExpiredError) {
             const refreshed = await initSession();
             if (!refreshed) throw err;
-            await runStream(refreshed);
+            await runStream(refreshed, null);
           } else {
             throw err;
           }
@@ -316,10 +319,10 @@ export function ChatApp() {
           setRetryTarget({ text, userMsgId, assistantMsgId, clientMessageId });
         }
       } finally {
-        setIsStreaming(false);
-        setQueuedWaitSeconds(null);
-        setToolStatusName(null);
         if (abortRef.current === controller) {
+          setIsStreaming(false);
+          setQueuedWaitSeconds(null);
+          setToolStatusName(null);
           abortRef.current = null;
         }
       }
@@ -330,7 +333,20 @@ export function ChatApp() {
   const handleVerifySubmit = useCallback(
     async (orderId: string, pin: string) => {
       const activeToken = token ?? (await initSession());
-      if (!activeToken) return;
+      if (!activeToken) {
+        setVerificationPrompt((prev) =>
+          prev
+            ? {
+                ...prev,
+                orderId,
+                submitting: false,
+                error: FRIENDLY_CONNECTION_ERROR,
+                retryAfter: null,
+              }
+            : null
+        );
+        return;
+      }
 
       setVerificationPrompt((prev) =>
         prev
@@ -344,13 +360,14 @@ export function ChatApp() {
         void sendMessage(buildVerifiedOrderFollowUpMessage(result.order_id));
       } catch (err) {
         if (err instanceof SessionExpiredError) {
-          await initSession();
+          const refreshed = await initSession();
+          const refreshOutcome = resolveVerificationSessionRefresh(refreshed);
           setVerificationPrompt((prev) =>
             prev
               ? {
                   ...prev,
                   submitting: false,
-                  error: "Your session refreshed. Please re-enter your PIN and submit again.",
+                  error: refreshOutcome.error,
                   retryAfter: null,
                 }
               : null

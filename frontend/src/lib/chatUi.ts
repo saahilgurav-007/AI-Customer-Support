@@ -171,6 +171,39 @@ export function buildVerifiedOrderFollowUpMessage(orderId: string): string {
   return `Please check the status of order ${normalized}.`;
 }
 
+export function parseRetryAfterSeconds(
+  headerValue: string | null,
+  body?: unknown
+): number | undefined {
+  const retryHeader = Number(headerValue || "0");
+  if (Number.isFinite(retryHeader) && retryHeader > 0) {
+    return retryHeader;
+  }
+  if (body && typeof body === "object" && "retry_after" in body) {
+    const retryBody = (body as { retry_after?: unknown }).retry_after;
+    if (typeof retryBody === "number" && Number.isFinite(retryBody) && retryBody > 0) {
+      return retryBody;
+    }
+  }
+  return undefined;
+}
+
+export function resolveVerificationSessionRefresh(refreshedToken: string | null): {
+  refreshed: boolean;
+  error: string;
+} {
+  if (refreshedToken) {
+    return {
+      refreshed: true,
+      error: "Your session refreshed. Please re-enter your PIN and submit again.",
+    };
+  }
+  return {
+    refreshed: false,
+    error: FRIENDLY_CONNECTION_ERROR,
+  };
+}
+
 export function formatVerificationError(statusCode: number, retryAfter?: number): string {
   if (statusCode === 429) {
     if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
@@ -181,6 +214,9 @@ export function formatVerificationError(statusCode: number, retryAfter?: number)
       return `Verification is temporarily paused. Please wait ${Math.ceil(retryAfter)}s before trying again.`;
     }
     return "Verification is temporarily paused. Please wait a moment before trying again.";
+  }
+  if (statusCode === 0 || statusCode >= 500) {
+    return FRIENDLY_CONNECTION_ERROR;
   }
   return "We couldn't verify those details. Please check your Order ID and PIN and try again.";
 }
