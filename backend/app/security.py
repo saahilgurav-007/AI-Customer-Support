@@ -191,31 +191,60 @@ def verify_pin(pin: str, pin_hash_hex: str, pin_salt_hex: str) -> bool:
 # --- Staff Password Hashing & Opaque Session Tokens ---
 
 _STAFF_SCRYPT_N = 16384
+_STAFF_SCRYPT_R = 8
+_STAFF_SCRYPT_P = 5
 
 
 def hash_password(password: str, salt_hex: str | None = None) -> tuple[str, str]:
-    """Hash a staff password with production-strength stdlib scrypt; returns (hash_hex, salt_hex)."""
+    """Hash a staff password with production-strength stdlib scrypt and store parameters."""
     salt_bytes = bytes.fromhex(salt_hex) if salt_hex is not None else secrets.token_bytes(16)
+    n, r, p = _STAFF_SCRYPT_N, _STAFF_SCRYPT_R, _STAFF_SCRYPT_P
     dk = hashlib.scrypt(
         password.encode("utf-8"),
         salt=salt_bytes,
-        n=_STAFF_SCRYPT_N,
-        r=8,
-        p=1,
+        n=n,
+        r=r,
+        p=p,
         dklen=32,
     )
-    return dk.hex(), salt_bytes.hex()
+    return f"scrypt$n={n},r={r},p={p}${dk.hex()}", salt_bytes.hex()
 
 
-def verify_password(password: str, password_hash_hex: str, password_salt_hex: str) -> bool:
-    """Constant-time verification of a staff password against stored scrypt hash and salt."""
-    if not password or not password_hash_hex or not password_salt_hex:
+def _parse_scrypt_hash(stored_hash: str) -> tuple[int, int, int, str] | None:
+    """Parse 'scrypt$n=...,r=...,p=...$<hex>' or legacy bare hex."""
+    if stored_hash.startswith("scrypt$"):
+        parts = stored_hash.split("$")
+        if len(parts) != 3:
+            return None
+        params: dict[str, int] = {}
+        for item in parts[1].split(","):
+            k, sep, v = item.partition("=")
+            if not sep:
+                return None
+            try:
+                params[k] = int(v)
+            except ValueError:
+                return None
+        if not {"n", "r", "p"}.issubset(params):
+            return None
+        return params["n"], params["r"], params["p"], parts[2]
+    return _STAFF_SCRYPT_N, _STAFF_SCRYPT_R, _STAFF_SCRYPT_P, stored_hash
+
+
+def verify_password(password: str, password_hash_stored: str, password_salt_hex: str) -> bool:
+    """Constant-time verification of a staff password against stored scrypt hash, parameters, and salt."""
+    if not password or not password_hash_stored or not password_salt_hex:
         return False
+    parsed = _parse_scrypt_hash(password_hash_stored)
+    if parsed is None:
+        return False
+    n, r, p, expected_hex = parsed
     try:
-        computed_hex, _ = hash_password(password, salt_hex=password_salt_hex)
+        salt_bytes = bytes.fromhex(password_salt_hex)
+        dk = hashlib.scrypt(password.encode("utf-8"), salt=salt_bytes, n=n, r=r, p=p, dklen=32)
     except ValueError:
         return False
-    return hmac.compare_digest(computed_hex, password_hash_hex)
+    return hmac.compare_digest(dk.hex(), expected_hex)
 
 
 def generate_staff_token() -> str:

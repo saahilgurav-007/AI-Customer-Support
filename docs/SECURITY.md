@@ -61,7 +61,7 @@ This document covers the threat model and implemented controls for Phase 3A stor
 - **Staff Accounts (`staff_users`)**:
   - Roles: `agent` and `admin`. No default account or password is ever seeded.
   - Accounts are provisioned exclusively via local CLI (`python -m app.tools.staff create`), reading passwords interactively via `getpass.getpass()` (never via CLI arguments).
-  - Passwords are salted (16-byte random salt) and hashed with production-strength `hashlib.scrypt` (`n=16384, r=8, p=1, dklen=32`) and compared using `hmac.compare_digest`.
+  - Passwords are salted (16-byte random salt) and hashed with production-strength `hashlib.scrypt` (`n=16384, r=8, p=5, dklen=32`), storing parameters with each hash (`scrypt$n=16384,r=8,p=5$<hex>`), and compared using `hmac.compare_digest`.
 - **Opaque Staff Sessions (`staff_sessions`)**:
   - Login issues a high-entropy opaque random token (`dmax_staff_<urlsafe_32_bytes>`) with an **8-hour** TTL.
   - Only the SHA-256 hex digest (`token_hash`) is stored in `staff_sessions`.
@@ -73,6 +73,7 @@ This document covers the threat model and implemented controls for Phase 3A stor
 - **Deny-by-Default RBAC & Audit (`staff_audit_log`)**:
   - Every staff endpoint (except `/api/staff/login`) enforces server-side role checks via `require_staff_role(...)` (`agent` and `admin` for `/me`, `/logout`, `/tickets`, `/tickets/{id}`, `/tickets/{id}/status`; `admin` only for `/api/staff/audit`, returning `403` to `agent`).
   - `staff_audit_log` records `login_success`, `login_failure`, `logout`, `ticket_view`, and `ticket_status_change` with hashed client IP (`hash_ip`). Passwords, tokens, PINs, and ticket/chat message text are never logged.
-- **Duplicate Ticket & Sanitizer Hardening**:
-  - `POST /api/actions/confirm` enforces at most one `open` ticket per `(order_id, category)`, returning the existing `ticket_id` when a duplicate is confirmed.
+- **Duplicate Ticket, Order Verification & Sanitizer Hardening**:
+  - `create_pending_ticket_action` and `POST /api/actions/confirm` require an active `OrderVerification` for the current session whenever `order_id` is supplied, preventing an unverified session from linking or probing another session's ticket (`403 Forbidden`).
+  - `POST /api/actions/confirm` enforces at most one active (non-`closed`, non-`resolved`) ticket per `(order_id, category)`, returning the existing `ticket_id` when a duplicate is confirmed.
   - `InternalMarkupSanitizer` drops unclosed or oversized (`> max_block_buffer`) internal blocks instead of emitting their contents.

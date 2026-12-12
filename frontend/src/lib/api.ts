@@ -27,10 +27,12 @@ export interface VerifyOrderResult {
 export interface ConfirmActionResult {
   status: string;
   ticket_id: string;
+  existing_ticket_id?: string;
   category: string;
   priority: string;
   order_id: string | null;
   summary: string;
+  message?: string;
 }
 
 export interface CancelActionResult {

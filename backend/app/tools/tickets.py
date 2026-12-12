@@ -18,7 +18,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_list = sub.add_parser("list", help="List support tickets.")
-    p_list.add_argument("--status", choices=["open", "closed"], default=None, help="Filter by status.")
+    p_list.add_argument(
+        "--status",
+        choices=["open", "in_progress", "resolved", "closed"],
+        default=None,
+        help="Filter by status.",
+    )
 
     p_show = sub.add_parser("show", help="Show a single support ticket.")
     p_show.add_argument("ticket_id", help="Ticket ID (e.g. DMX-T-000001).")

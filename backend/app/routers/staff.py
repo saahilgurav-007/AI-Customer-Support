@@ -44,7 +44,7 @@ class StaffLoginRequest(BaseModel):
 
 
 class TicketStatusUpdateRequest(BaseModel):
-    status: Literal["open", "closed"]
+    status: Literal["open", "in_progress", "resolved", "closed"]
 
 
 def _lockout_response(detail: str, retry_after: int) -> JSONResponse:
@@ -275,7 +275,9 @@ def staff_me(
 @router.get("/tickets")
 def staff_list_tickets(
     request: Request,
-    status_filter: Literal["open", "closed"] | None = Query(default=None, alias="status"),
+    status_filter: Literal["open", "in_progress", "resolved", "closed"] | None = Query(
+        default=None, alias="status"
+    ),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     _principal: StaffPrincipal = Depends(require_staff_role("agent", "admin")),

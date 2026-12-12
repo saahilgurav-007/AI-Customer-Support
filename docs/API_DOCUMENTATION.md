@@ -35,7 +35,8 @@ Creates an anonymous customer session and returns `{ "token", "expires_at" }`.
 - **Body**: `{ "token": "<signed_action_token>" }`
 - **Response**:
   - `200`: `{ "status": "confirmed", "ticket_id", "category", "priority", "order_id", "summary" }`
-  - `200` (duplicate open ticket for same `order_id` and `category`): `{ "status": "duplicate", "ticket_id", "existing_ticket_id", "category", "priority", "order_id", "summary", "message" }`
+  - `200` (duplicate active ticket for same `order_id` and `category` while not `closed` or `resolved`): `{ "status": "duplicate", "ticket_id", "existing_ticket_id", "category", "priority", "order_id", "summary", "message" }`
+  - `403`: Order verification required when `order_id` is supplied without an active session `OrderVerification`
   - `409`: Action already used or cancelled.
 
 ### `POST /api/actions/cancel`
@@ -67,7 +68,7 @@ Staff tokens are opaque random tokens (`dmax_staff_...`) stored as SHA-256 hashe
 
 ### `GET /api/staff/tickets`
 - **Auth**: Staff Bearer token (`agent` or `admin`)
-- **Query**: `status` (`open` | `closed`, optional), `limit` (1–200, default 50), `offset` (>= 0, default 0)
+- **Query**: `status` (`open` | `in_progress` | `resolved` | `closed`, optional), `limit` (1–200, default 50), `offset` (>= 0, default 0)
 - **Response**: `200`: `{ "tickets": [...], "total": int }`
 
 ### `GET /api/staff/tickets/{ticket_id}`
@@ -76,7 +77,7 @@ Staff tokens are opaque random tokens (`dmax_staff_...`) stored as SHA-256 hashe
 
 ### `PATCH /api/staff/tickets/{ticket_id}/status`
 - **Auth**: Staff Bearer token (`agent` or `admin`)
-- **Body**: `{ "status": "open" | "closed" }`
+- **Body**: `{ "status": "open" | "in_progress" | "resolved" | "closed" }`
 - **Response**: `200`: updated ticket object (records `ticket_status_change` audit event); `404` if not found.
 
 ### `GET /api/staff/audit`

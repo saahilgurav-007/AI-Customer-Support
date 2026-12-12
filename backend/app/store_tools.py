@@ -309,6 +309,30 @@ def _is_order_overdue(status: str, eta_end: datetime | None, cur_now: datetime) 
     return eta_end_date < today_date
 
 
+def has_active_order_verification(
+    db: Session,
+    *,
+    session_id: str,
+    order_id: str,
+    now: datetime | None = None,
+) -> bool:
+    """Return True iff session_id holds a non-expired OrderVerification for order_id."""
+    cur_now = now or datetime.now(timezone.utc)
+    verifs = (
+        db.execute(
+            select(OrderVerification)
+            .where(
+                OrderVerification.session_id == session_id,
+                OrderVerification.order_id == order_id,
+            )
+            .order_by(OrderVerification.expires_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    return any(_as_utc(v.expires_at) > cur_now for v in verifs)
+
+
 def run_get_order_status(
     db: Session,
     *,
@@ -318,20 +342,7 @@ def run_get_order_status(
 ) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
     """Return order details ONLY if current session has an active verification for order_id."""
     cur_now = now or datetime.now(timezone.utc)
-    verifs = (
-        db.execute(
-            select(OrderVerification)
-            .where(
-                OrderVerification.session_id == session_id,
-                OrderVerification.order_id == args.order_id,
-            )
-            .order_by(OrderVerification.expires_at.desc())
-        )
-        .scalars()
-        .all()
-    )
-    active_verif = next((v for v in verifs if _as_utc(v.expires_at) > cur_now), None)
-    if active_verif is None:
+    if not has_active_order_verification(db, session_id=session_id, order_id=args.order_id, now=cur_now):
         return (
             {"verification_required": True, "order_id": args.order_id},
             [("needs_verification", {"order_id": args.order_id})],
@@ -400,6 +411,14 @@ def create_pending_ticket_action(
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Create a pending_action for ticket creation (never writes to tickets directly)."""
     cur_now = now or datetime.now(timezone.utc)
+    if order_id is not None and not has_active_order_verification(
+        db, session_id=session_id, order_id=order_id, now=cur_now
+    ):
+        return (
+            {"verification_required": True, "order_id": order_id},
+            None,
+        )
+
     one_hour_ago = cur_now - timedelta(hours=1)
     recent_tickets = (
         db.execute(
@@ -513,7 +532,12 @@ def _execute_sync(
                     priority=priority,
                     order_id=parsed.order_id,
                 )
-            events = [("pending_action", sse_payload)] if sse_payload is not None else []
+            if sse_payload is not None:
+                events = [("pending_action", sse_payload)]
+            elif result.get("verification_required") and parsed.order_id:
+                events = [("needs_verification", {"order_id": parsed.order_id})]
+            else:
+                events = []
             return ToolExecutionOutcome(response=_wrap_untrusted(result), sse_events=events)
     except ValidationError as exc:
         err_msgs = "; ".join(err.get("msg", "invalid") for err in exc.errors())

@@ -277,14 +277,19 @@ export function beginPendingActionTransition(
 
 export function completePendingActionConfirm(
   state: PendingActionState | null,
-  ticketId: string
+  ticketId: string,
+  options?: { duplicate?: boolean; message?: string }
 ): PendingActionState | null {
   if (!state) return null;
+  const feedbackMessage = options?.duplicate
+    ? options.message?.trim() ||
+      `An open support ticket (${ticketId}) already exists for this order and category.`
+    : `Support ticket ${ticketId} created.`;
   return {
     ...state,
     status: "confirmed",
     ticketId,
-    feedbackMessage: `Support ticket ${ticketId} created.`,
+    feedbackMessage,
   };
 }
 

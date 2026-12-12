@@ -120,6 +120,7 @@ def _fast_test_pin_settings(monkeypatch):
 
     monkeypatch.setattr(sec_mod, "_SCRYPT_N", 256)
     monkeypatch.setattr(sec_mod, "_STAFF_SCRYPT_N", 256)
+    monkeypatch.setattr(sec_mod, "_STAFF_SCRYPT_P", 1)
     monkeypatch.setattr(store_mod, "VERIFY_FAILURE_JITTER_RANGE", (0.0, 0.0))
     monkeypatch.setattr(staff_mod, "LOGIN_FAILURE_JITTER_RANGE", (0.0, 0.0))
 

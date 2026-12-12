@@ -15,8 +15,10 @@ venv/
 
 # Databases & logs
 *.db
+*.db.*
 *.sqlite
-*.sqlite3
+*.sqlite*
+*.bak*
 data/
 logs/
 eval/results/

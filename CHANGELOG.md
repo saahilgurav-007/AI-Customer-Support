@@ -1,5 +1,12 @@
 # Changelog
 
+## Phase 4A.1 — Staff Auth Review Gaps & Hardening (2026-12-12)
+
+- **Self-Describing Production `scrypt` Parameters (`backend/app/security.py`)**: Raised staff password hashing to `n=16384, r=8, p=5, dklen=32` (~581.8 ms on this host) and stored parameters in each hash (`scrypt$n=...,r=...,p=...$<hex>`).
+- **Ticket Statuses & Order Verification Enforcement (`backend/app/store_tools.py`, `backend/app/routers/store.py`, `backend/app/routers/staff.py`, `backend/app/tools/tickets.py`)**: Added `in_progress` and `resolved` statuses alongside `open` and `closed`; enforced one active ticket per `(order_id, category)` while status is not `closed` or `resolved`; required active session `OrderVerification` in both `create_pending_ticket_action` and `/api/actions/confirm` whenever `order_id` is supplied so unverified sessions cannot link or reveal another session's ticket.
+- **Duplicate Ticket UI Display (`frontend/src/lib/api.ts`, `frontend/src/lib/chatUi.ts`, `frontend/src/components/ChatApp.tsx`)**: Updated `completePendingActionConfirm` and `ChatApp` so `status === "duplicate"` displays the existing ticket notice and ticket number rather than `"Support ticket ... created."`.
+- **Gitignore, Staff API Check Script & Full Matrix Tests (`.gitignore`, `scripts/check_staff_api.py`, `backend/tests/test_phase4a_staff_auth.py`, `frontend/scripts/chat-ui.test.mjs`)**: Added `*.db.*`, `*.sqlite*`, and `*.bak*` to `.gitignore`, added `scripts/check_staff_api.py` (interactive `getpass` check printing only status codes and `PASS`/`FAIL`), expanded backend tests to cover the full 7-state RBAC matrix (`143 passed, 1 skipped`), and added a frontend test for duplicate ticket confirmation (`9/9` passed).
+
 ## Phase 4A — Staff Authentication, Authorization & Audit (2026-12-12)
 
 - **Staff Users, Opaque Sessions & Migration (`backend/app/models.py`, `backend/alembic/versions/0007_staff_auth_and_audit.py`)**: Added `staff_users` (`agent` | `admin`, salted `hashlib.scrypt` `n=16384` passwords, no default account), `staff_sessions` (SHA-256-hashed opaque random tokens, 8 h TTL, `revoked_at`), `staff_login_attempts`, and `staff_audit_log`.

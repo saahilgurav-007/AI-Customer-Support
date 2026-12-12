@@ -24,7 +24,7 @@ from app.security import (
     verify_action_token,
     verify_pin,
 )
-from app.store_tools import MAX_TICKETS_PER_SESSION_PER_HOUR
+from app.store_tools import MAX_TICKETS_PER_SESSION_PER_HOUR, has_active_order_verification
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -244,13 +244,21 @@ def confirm_action(request: Request, body: ActionTokenRequest):
         category = str(payload.get("category", "other"))
         order_id = payload.get("order_id")
         if order_id is not None:
+            if not has_active_order_verification(
+                db, session_id=session_id, order_id=str(order_id), now=now
+            ):
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Order verification required for this order.",
+                )
             existing_open = (
                 db.execute(
                     select(Ticket)
                     .where(
                         Ticket.order_id == order_id,
                         Ticket.category == category,
-                        Ticket.status == "open",
+                        Ticket.status.notin_(("closed", "resolved")),
                     )
                     .order_by(Ticket.created_at.asc())
                     .limit(1)
@@ -260,7 +268,7 @@ def confirm_action(request: Request, body: ActionTokenRequest):
             if existing_open is not None:
                 db.commit()
                 logger.info(
-                    "Duplicate open ticket prevented: existing_ticket_id=%s category=%s order_id=%s",
+                    "Duplicate active ticket prevented: existing_ticket_id=%s category=%s order_id=%s",
                     existing_open.ticket_id,
                     existing_open.category,
                     existing_open.order_id,

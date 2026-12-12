@@ -259,3 +259,32 @@ test("verification handles all failure states and resets stale conversationId on
     "SessionExpiredError retry in sendMessage must not reuse the expired session's conversationId"
   );
 });
+
+test("confirming a duplicate ticket displays existing ticket notice and number", () => {
+  const idle = createPendingActionState(
+    {
+      token: "t-dup",
+      action: "create_support_ticket",
+      summary: "Package is overdue.",
+      category: "delivery_issue",
+      priority: "normal",
+      order_id: "DMX-100001",
+      expires_at: "2026-12-12T00:00:00Z",
+    },
+    null
+  );
+  const dup = completePendingActionConfirm(idle, "DMX-T-000007", {
+    duplicate: true,
+    message: "An open delivery_issue ticket (DMX-T-000007) already exists for order DMX-100001.",
+  });
+  assert.equal(dup?.status, "confirmed");
+  assert.equal(dup?.ticketId, "DMX-T-000007");
+  assert.ok(dup?.feedbackMessage?.includes("DMX-T-000007"));
+  assert.ok(dup?.feedbackMessage?.toLowerCase().includes("already exists"));
+
+  const dupFallback = completePendingActionConfirm(idle, "DMX-T-000008", {
+    duplicate: true,
+  });
+  assert.ok(dupFallback?.feedbackMessage?.includes("DMX-T-000008"));
+  assert.ok(dupFallback?.feedbackMessage?.toLowerCase().includes("already exists"));
+});

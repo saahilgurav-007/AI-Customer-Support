@@ -426,7 +426,12 @@ export function ChatApp() {
         }
         if (mode === "confirm") {
           const res = await confirmPendingAction({ token: activeToken, actionToken });
-          setPendingAction((prev) => completePendingActionConfirm(prev, res.ticket_id));
+          setPendingAction((prev) =>
+            completePendingActionConfirm(prev, res.ticket_id, {
+              duplicate: res.status === "duplicate",
+              message: res.message,
+            })
+          );
         } else {
           await cancelPendingAction({ token: activeToken, actionToken });
           setPendingAction((prev) => completePendingActionCancel(prev));

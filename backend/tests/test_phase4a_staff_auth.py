@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from app.models import Order, PendingAction, StaffAuditLog, StaffSession, StaffUser, Ticket
+from app.models import Order, OrderVerification, PendingAction, StaffAuditLog, StaffSession, StaffUser, Ticket
 from app.security import (
     InternalMarkupSanitizer,
     hash_password,
@@ -20,7 +20,9 @@ from app.security import (
     hash_staff_token,
     issue_action_token,
     strip_internal_markup,
+    verify_password,
 )
+from app.store_tools import create_pending_ticket_action
 from app.tools import staff as staff_cli
 from tests.conftest import run_migrations
 
@@ -95,16 +97,33 @@ def test_staff_endpoints_rbac_and_token_isolation(make_client):
         r = client.request(method, path, headers={"Authorization": f"Bearer {agent_token}"}, **kwargs)
         assert r.status_code == 401, f"Expected 401 for staff token on {path}, got {r.status_code}"
 
-    # Matrix: every staff endpoint x (no token, customer token, agent, admin)
+    # Matrix: every staff endpoint x (no token, customer token, agent, admin, expired, revoked, disabled)
+    _create_staff_user(app, username="admin_exp", password="AdminPassword123!", role="admin")
+    exp_token = client.post("/api/staff/login", json={"username": "admin_exp", "password": "AdminPassword123!"}).json()["token"]
+    _create_staff_user(app, username="admin_rev", password="AdminPassword123!", role="admin")
+    rev_token = client.post("/api/staff/login", json={"username": "admin_rev", "password": "AdminPassword123!"}).json()["token"]
+    _create_staff_user(app, username="admin_dis", password="AdminPassword123!", role="admin")
+    dis_token = client.post("/api/staff/login", json={"username": "admin_dis", "password": "AdminPassword123!"}).json()["token"]
+
+    with app.state.session_factory() as db:
+        s_exp = db.execute(select(StaffSession).where(StaffSession.token_hash == hash_staff_token(exp_token))).scalar_one()
+        s_exp.expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+        s_rev = db.execute(select(StaffSession).where(StaffSession.token_hash == hash_staff_token(rev_token))).scalar_one()
+        s_rev.revoked_at = datetime.now(timezone.utc)
+        u_dis = db.execute(select(StaffUser).where(StaffUser.username == "admin_dis")).scalar_one()
+        u_dis.is_active = False
+        u_dis.disabled_at = datetime.now(timezone.utc)
+        db.commit()
+
     matrix = [
-        ("GET", "/api/staff/me", {}, 401, 401, 200, 200),
-        ("GET", "/api/staff/tickets", {}, 401, 401, 200, 200),
-        ("GET", f"/api/staff/tickets/{ticket_id}", {}, 401, 401, 200, 200),
-        ("PATCH", f"/api/staff/tickets/{ticket_id}/status", {"json": {"status": "closed"}}, 401, 401, 200, 200),
-        ("GET", "/api/staff/audit", {}, 401, 401, 403, 200),
-        ("POST", "/api/staff/logout", {}, 401, 401, 200, 200),
+        ("GET", "/api/staff/me", {}, 401, 401, 200, 200, 401, 401, 401),
+        ("GET", "/api/staff/tickets", {}, 401, 401, 200, 200, 401, 401, 401),
+        ("GET", f"/api/staff/tickets/{ticket_id}", {}, 401, 401, 200, 200, 401, 401, 401),
+        ("PATCH", f"/api/staff/tickets/{ticket_id}/status", {"json": {"status": "closed"}}, 401, 401, 200, 200, 401, 401, 401),
+        ("GET", "/api/staff/audit", {}, 401, 401, 403, 200, 401, 401, 401),
+        ("POST", "/api/staff/logout", {}, 401, 401, 200, 200, 401, 401, 401),
     ]
-    for method, path, kwargs, exp_none, exp_cust, exp_agent, exp_admin in matrix:
+    for method, path, kwargs, exp_none, exp_cust, exp_agent, exp_admin, exp_expired, exp_revoked, exp_disabled in matrix:
         r_none = client.request(method, path, **kwargs)
         assert r_none.status_code == exp_none, f"{method} {path} (no token)"
 
@@ -116,6 +135,15 @@ def test_staff_endpoints_rbac_and_token_isolation(make_client):
 
         r_admin = client.request(method, path, headers={"Authorization": f"Bearer {admin_token}"}, **kwargs)
         assert r_admin.status_code == exp_admin, f"{method} {path} (admin token)"
+
+        r_exp = client.request(method, path, headers={"Authorization": f"Bearer {exp_token}"}, **kwargs)
+        assert r_exp.status_code == exp_expired, f"{method} {path} (expired token)"
+
+        r_rev = client.request(method, path, headers={"Authorization": f"Bearer {rev_token}"}, **kwargs)
+        assert r_rev.status_code == exp_revoked, f"{method} {path} (revoked token)"
+
+        r_dis = client.request(method, path, headers={"Authorization": f"Bearer {dis_token}"}, **kwargs)
+        assert r_dis.status_code == exp_disabled, f"{method} {path} (disabled user)"
 
 
 def test_staff_session_hash_storage_expiry_and_revocation(make_client):
@@ -269,6 +297,14 @@ def test_duplicate_open_ticket_enforced_at_confirm(make_client):
     token_id = str(uuid.uuid4())
     with app.state.session_factory() as db:
         db.add(
+            OrderVerification(
+                session_id=claims.session_id,
+                order_id="DMX-100001",
+                verified_at=now,
+                expires_at=now + timedelta(minutes=30),
+            )
+        )
+        db.add(
             PendingAction(
                 token_id=token_id,
                 session_id=claims.session_id,
@@ -309,6 +345,165 @@ def test_duplicate_open_ticket_enforced_at_confirm(make_client):
     with app.state.session_factory() as db:
         tickets = db.execute(select(Ticket).where(Ticket.order_id == "DMX-100001")).scalars().all()
         assert len(tickets) == 1
+        # in_progress also blocks duplicates; resolved/closed allow creating a new ticket
+        tickets[0].status = "in_progress"
+        tid2 = str(uuid.uuid4())
+        db.add(
+            PendingAction(
+                token_id=tid2,
+                session_id=claims.session_id,
+                action="create_support_ticket",
+                payload_json=json.dumps(
+                    {
+                        "category": "delivery_issue",
+                        "priority": "normal",
+                        "summary_redacted": "Still waiting.",
+                        "order_id": "DMX-100001",
+                    }
+                ),
+                expires_at=expires_at,
+                used_at=None,
+            )
+        )
+        db.commit()
+
+    signed2 = issue_action_token(
+        token_id=tid2,
+        session_id=claims.session_id,
+        action="create_support_ticket",
+        expires_at=expires_at,
+        secret=app.state.settings.SESSION_SECRET,
+    )
+    resp2 = client.post(
+        "/api/actions/confirm",
+        headers={"Authorization": f"Bearer {cust_token}"},
+        json={"token": signed2},
+    )
+    assert resp2.status_code == 200
+    assert resp2.json()["status"] == "duplicate"
+
+    with app.state.session_factory() as db:
+        t = db.get(Ticket, existing_ticket_id)
+        assert t is not None
+        t.status = "resolved"
+        tid3 = str(uuid.uuid4())
+        db.add(
+            PendingAction(
+                token_id=tid3,
+                session_id=claims.session_id,
+                action="create_support_ticket",
+                payload_json=json.dumps(
+                    {
+                        "category": "delivery_issue",
+                        "priority": "normal",
+                        "summary_redacted": "New issue after resolved.",
+                        "order_id": "DMX-100001",
+                    }
+                ),
+                expires_at=expires_at,
+                used_at=None,
+            )
+        )
+        db.commit()
+
+    signed3 = issue_action_token(
+        token_id=tid3,
+        session_id=claims.session_id,
+        action="create_support_ticket",
+        expires_at=expires_at,
+        secret=app.state.settings.SESSION_SECRET,
+    )
+    resp3 = client.post(
+        "/api/actions/confirm",
+        headers={"Authorization": f"Bearer {cust_token}"},
+        json={"token": signed3},
+    )
+    assert resp3.status_code == 200
+    assert resp3.json()["status"] == "confirmed"
+    assert resp3.json()["ticket_id"] != existing_ticket_id
+
+
+def test_unverified_session_cannot_link_or_reveal_other_session_ticket(make_client):
+    client, app, _ = make_client()
+    # Session A has an existing open ticket on DMX-100001
+    _, session_a_ticket_id = _seed_ticket(app, client, order_id="DMX-100001", category="delivery_issue")
+
+    # Session B is unverified for DMX-100001
+    tok_b = client.post("/api/session").json()["token"]
+    from app.security import verify_session_token
+
+    claims_b = verify_session_token(tok_b, app.state.settings.SESSION_SECRET)
+    now = datetime.now(timezone.utc)
+
+    with app.state.session_factory() as db:
+        tool_resp, sse_payload = create_pending_ticket_action(
+            db,
+            session_id=claims_b.session_id,
+            session_secret=app.state.settings.SESSION_SECRET,
+            category="delivery_issue",
+            summary="Checking order DMX-100001",
+            order_id="DMX-100001",
+            now=now,
+        )
+        assert tool_resp == {"verification_required": True, "order_id": "DMX-100001"}
+        assert sse_payload is None
+
+        # Even if a pending_action existed for unverified Session B, confirm_action rejects with 403
+        # and never reveals Session A's ticket_id.
+        tid = str(uuid.uuid4())
+        exp = now + timedelta(minutes=10)
+        db.add(
+            PendingAction(
+                token_id=tid,
+                session_id=claims_b.session_id,
+                action="create_support_ticket",
+                payload_json=json.dumps(
+                    {
+                        "category": "delivery_issue",
+                        "priority": "normal",
+                        "summary_redacted": "Probe",
+                        "order_id": "DMX-100001",
+                    }
+                ),
+                expires_at=exp,
+                used_at=None,
+            )
+        )
+        db.commit()
+
+    signed = issue_action_token(
+        token_id=tid,
+        session_id=claims_b.session_id,
+        action="create_support_ticket",
+        expires_at=exp,
+        secret=app.state.settings.SESSION_SECRET,
+    )
+    r = client.post(
+        "/api/actions/confirm",
+        headers={"Authorization": f"Bearer {tok_b}"},
+        json={"token": signed},
+    )
+    assert r.status_code == 403
+    assert session_a_ticket_id not in r.text
+
+
+def test_scrypt_hash_stores_parameters_and_production_strength():
+    import app.security as sec_mod
+
+    # Stored hash includes n, r, p parameters and verifies using those stored parameters
+    pw_hash, pw_salt = hash_password("MyStrongPass!99")
+    assert pw_hash.startswith("scrypt$n=")
+    assert ",r=" in pw_hash
+    assert ",p=" in pw_hash
+    assert verify_password("MyStrongPass!99", pw_hash, pw_salt) is True
+    assert verify_password("WrongPass!99", pw_hash, pw_salt) is False
+
+    # Verify production defaults in source (before conftest fixture monkeypatches)
+    sec_src = (Path(__file__).resolve().parent.parent / "app" / "security.py").read_text(encoding="utf-8")
+    assert "_STAFF_SCRYPT_N = 16384" in sec_src
+    assert "_STAFF_SCRYPT_R = 8" in sec_src
+    assert "_STAFF_SCRYPT_P = 5" in sec_src
+    _ = sec_mod
 
 
 def test_internal_markup_sanitizer_drops_unclosed_and_oversized_blocks():
