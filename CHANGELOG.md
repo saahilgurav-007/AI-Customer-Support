@@ -1,5 +1,11 @@
 # Changelog
 
+## Phase 4B.1 — Dark Mode Form Controls & Autofill Fix (2026-12-13)
+
+- **Root Cause**: `tokens.css` and `globals.css` did not set `color-scheme: light` / `color-scheme: dark`, `select option` surface/text colors, `::placeholder` token styling, or `:-webkit-autofill` background/text overrides—causing native `<select>` popups and autofilled `<input>` fields on `/staff` to stay white in dark mode.
+- **Theme & Base CSS Fix (`frontend/src/styles/tokens.css`, `frontend/src/app/globals.css`)**: Added `color-scheme: light` and `color-scheme: dark` to `:root` / `@media (prefers-color-scheme: dark)`, and styled `input`/`select`/`textarea`, `select option`/`optgroup`, `::placeholder` (`--text-muted`), and `:-webkit-autofill` (`--background` / `--text`) using existing theme tokens without changing light mode.
+- **Tests (`frontend/scripts/staff-ui.test.mjs`)**: Added regression test verifying `color-scheme`, `select option`, `::placeholder`, and `:-webkit-autofill` rules (`14/14` frontend tests passing).
+
 ## Phase 4B — Staff Login & Ticket Management UI (2026-12-13)
 
 - **Staff Portal (`/staff`, `frontend/src/app/staff/page.tsx`, `frontend/src/components/StaffApp.tsx`)**: Added staff login, session restoration via `GET /api/staff/me`, ticket list with status filter (`open`, `in_progress`, `resolved`, `closed`) and pagination, plain-text ticket detail view (`GET /api/staff/tickets/{id}`), status update (`PATCH /api/staff/tickets/{id}/status`), and logout (`POST /api/staff/logout`).

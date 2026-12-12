@@ -26,6 +26,8 @@ const staffAppPath = path.resolve(__dirname, "../src/components/StaffApp.tsx");
 const staffPagePath = path.resolve(__dirname, "../src/app/staff/page.tsx");
 const chatAppPath = path.resolve(__dirname, "../src/components/ChatApp.tsx");
 const customerApiPath = path.resolve(__dirname, "../src/lib/api.ts");
+const tokensCssPath = path.resolve(__dirname, "../src/styles/tokens.css");
+const globalsCssPath = path.resolve(__dirname, "../src/app/globals.css");
 
 function createMemoryStorage() {
   const map = new Map();
@@ -126,4 +128,15 @@ test("formatAuditDetail renders plain-text summaries safely", () => {
   assert.equal(formatAuditDetail(null), "—");
   assert.equal(formatAuditDetail({ from: "open", to: "in_progress" }), "open -> in_progress");
   assert.equal(formatAuditDetail({ reason: "invalid_credentials" }), "invalid credentials");
+});
+
+test("theme CSS sets color-scheme and dark-mode safe form control and autofill styles", () => {
+  const tokensCss = fs.readFileSync(tokensCssPath, "utf8");
+  const globalsCss = fs.readFileSync(globalsCssPath, "utf8");
+
+  assert.ok(tokensCss.includes("color-scheme: light;"), "tokens.css must set color-scheme: light");
+  assert.ok(tokensCss.includes("color-scheme: dark;"), "tokens.css must set color-scheme: dark");
+  assert.ok(globalsCss.includes("select option"), "globals.css must style select option with theme tokens");
+  assert.ok(globalsCss.includes("::placeholder"), "globals.css must style placeholder with --text-muted");
+  assert.ok(globalsCss.includes(":-webkit-autofill"), "globals.css must style :-webkit-autofill with theme tokens");
 });
