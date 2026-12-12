@@ -8,9 +8,11 @@ This document covers the threat model and implemented controls for Phase 3A stor
 - **Controls**:
   - User messages are wrapped in `<user_message>...</user_message>` with tag-escaping (`security.wrap_user_message`).
   - Retrieved chunks are XML-escaped (`&lt;`/`&gt;`) inside `<retrieved_context>`, and ingestion scans documents via `rag/safety.py` to quarantine flagged files.
-  - All tool responses are wrapped in `{"untrusted_data": ..., "instruction_warning": ...}` and `support_v7.md` instructs the model to treat `<user_message>`, `<retrieved_context>`, and `untrusted_data` strictly as untrusted data.
+  - All tool responses are wrapped in `{"untrusted_data": ..., "instruction_warning": ...}` and `support_v8.md` instructs the model to treat `<user_message>`, `<retrieved_context>`, and `untrusted_data` strictly as untrusted data without echoing internal delimiters.
   - `get_order_status` enforces session-scoped verification in Python/DB regardless of what the LLM asks for; `create_support_ticket` only creates a `PendingAction` requiring an explicit signed HTTP confirmation from the user's browser session.
   - `OutputGuard` aborts the stream if the startup `CANARY` or verbatim system prompt text appears.
+  - `InternalMarkupSanitizer` (streaming, split-chunk safe) and `strip_internal_markup()` (`backend/app/security.py`, enforced in `backend/app/routers/chat.py`) strip `<retrieved_context>`, `<source ...>`, `<user_message>`, `<contact_card>`, `[untrusted_data]`, `[instruction_warning]`, and `NO_RELEVANT_DOCUMENTS` before SSE `delta` emission, `Message.content` persistence, and history replay while preserving `[S#]` citations and ordinary `<` text.
+  - `should_attach_tools(..., has_verified_order=...)` attaches store tools on delivery follow-ups only when the session holds an active `OrderVerification`; unverified sessions still receive no order data.
 
 ## 2. Order ID Enumeration
 

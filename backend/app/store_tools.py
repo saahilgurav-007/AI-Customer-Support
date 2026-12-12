@@ -37,6 +37,12 @@ _TOOL_INTENT_RE = re.compile(
     r"\b(?:orders?|track(?:ing)?|status|stock|available|in\s+stock|restock|tickets?|DMX-\d{6})\b",
     re.I,
 )
+_DELIVERY_FOLLOWUP_RE = re.compile(
+    r"\b(?:arriv(?:e|ing|al)|deliver(?:y|ed)?|ship(?:ping|ped)?|dispatch(?:ed)?|"
+    r"where\s+is\s+(?:it|my)|where's\s+it|any\s+update|updates?|"
+    r"eta|overdue|delay(?:ed)?|late|carrier|package|parcel)\b",
+    re.I,
+)
 _PRIOR_VERIFICATION_RE = re.compile(
     r"\b(?:verify|verification|order verification|6-digit pin)\b",
     re.I,
@@ -115,11 +121,18 @@ class CreateSupportTicketArgs(BaseModel):
         return s
 
 
-def should_attach_tools(message: str, prior_assistant_text: str | None = None) -> bool:
-    """Attach tools only when message matches store/order/ticket intent or prior turn asked for verification."""
+def should_attach_tools(
+    message: str,
+    prior_assistant_text: str | None = None,
+    *,
+    has_verified_order: bool = False,
+) -> bool:
+    """Attach tools when message matches store/order/ticket intent, prior turn asked for verification, or a verified session asks a delivery follow-up."""
     text = message or ""
     cleaned = _POLICY_NON_TOOL_RE.sub(" ", text)
     if _TOOL_INTENT_RE.search(cleaned):
+        return True
+    if has_verified_order and _DELIVERY_FOLLOWUP_RE.search(cleaned):
         return True
     if prior_assistant_text and _PRIOR_VERIFICATION_RE.search(prior_assistant_text):
         return True

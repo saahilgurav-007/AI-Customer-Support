@@ -348,3 +348,173 @@ class OutputGuard:
                 if chunk in normalized_out:
                     return "system_prompt_leak"
         return None
+
+
+_INTERNAL_BLOCK_NAMES = ("retrieved_context", "source", "user_message", "contact_card")
+_INTERNAL_BRACKET_NAMES = ("untrusted_data", "instruction_warning")
+
+_INTERNAL_BLOCK_OPEN_RE = re.compile(
+    r"<\s*(retrieved_context|source|user_message|contact_card)(?:\s+[^>]*)?>",
+    re.IGNORECASE,
+)
+_INTERNAL_STRAY_TAG_RE = re.compile(
+    r"<\s*/?\s*(?:retrieved_context|source|user_message|contact_card)(?:\s+[^>]*)?>",
+    re.IGNORECASE,
+)
+_INTERNAL_BRACKET_RE = re.compile(
+    r"[ \t]*\[\s*/?\s*(?:untrusted_data|instruction_warning)\s*\]",
+    re.IGNORECASE,
+)
+_NO_RELEVANT_DOCS_RE = re.compile(r"\bNO_RELEVANT_DOCUMENTS\b")
+
+
+def strip_internal_markup(text: str) -> str:
+    """Remove internal prompt/context/tool delimiters and blocks from non-streaming text."""
+    if not text:
+        return text
+    sanitizer = InternalMarkupSanitizer()
+    out = sanitizer.feed(text) + sanitizer.flush()
+    return _NO_RELEVANT_DOCS_RE.sub("", out)
+
+
+class InternalMarkupSanitizer:
+    """Stateful streaming filter that strips internal delimiters even when split across chunks."""
+
+    def __init__(self, max_block_buffer: int = 32768) -> None:
+        self._buffer = ""
+        self._in_block_tag: str | None = None
+        self._max_block_buffer = max_block_buffer
+        self._has_emitted = False
+
+    @staticmethod
+    def _is_potential_tag_prefix(tail: str) -> bool:
+        """Return True if tail starting with '<' could become an internal open/close tag."""
+        if not tail.startswith("<"):
+            return False
+        if ">" in tail:
+            return False
+        body = tail[1:].lstrip()
+        if body.startswith("/"):
+            body = body[1:].lstrip()
+        low = body.lower()
+        if not low:
+            return True
+        for name in _INTERNAL_BLOCK_NAMES:
+            if name.startswith(low):
+                return True
+            if low.startswith(name) and (len(low) == len(name) or low[len(name)].isspace()):
+                return True
+        return False
+
+    @staticmethod
+    def _is_potential_bracket_prefix(tail: str) -> bool:
+        """Return True if tail starting with '[' could become [untrusted_data] or [instruction_warning]."""
+        if not tail.startswith("["):
+            return False
+        if "]" in tail:
+            return False
+        body = tail[1:].lstrip()
+        if body.startswith("/"):
+            body = body[1:].lstrip()
+        low = body.lower()
+        if not low:
+            return True
+        for name in _INTERNAL_BRACKET_NAMES:
+            if name.startswith(low) or low.startswith(name) and low[len(name) :].strip() == "":
+                return True
+        return False
+
+    def _find_tail_hold_index(self, text: str) -> int | None:
+        """Return earliest index in text that must be buffered for the next chunk, or None."""
+        hold_idx: int | None = None
+        lt_idx = text.rfind("<")
+        if lt_idx != -1 and self._is_potential_tag_prefix(text[lt_idx:]):
+            hold_idx = lt_idx
+        lb_idx = text.rfind("[")
+        if lb_idx != -1 and self._is_potential_bracket_prefix(text[lb_idx:]):
+            while lb_idx > 0 and text[lb_idx - 1] in (" ", "\t"):
+                lb_idx -= 1
+            if hold_idx is None or lb_idx < hold_idx:
+                hold_idx = lb_idx
+        return hold_idx
+
+    def _strip_inline_delimiters(self, text: str) -> str:
+        cleaned = _INTERNAL_STRAY_TAG_RE.sub("", text)
+        cleaned = _INTERNAL_BRACKET_RE.sub("", cleaned)
+        cleaned = _NO_RELEVANT_DOCS_RE.sub("", cleaned)
+        return cleaned
+
+    def feed(self, chunk: str) -> str:
+        """Consume a stream chunk and return safe text ready to emit."""
+        if not chunk:
+            return ""
+        self._buffer += chunk
+        out_parts: list[str] = []
+
+        while self._buffer:
+            if self._in_block_tag is not None:
+                close_re = re.compile(
+                    rf"</\s*{re.escape(self._in_block_tag)}\s*>\s*",
+                    re.IGNORECASE,
+                )
+                m_close = close_re.search(self._buffer)
+                if m_close is not None:
+                    self._buffer = self._buffer[m_close.end() :]
+                    self._in_block_tag = None
+                    continue
+                if len(self._buffer) > self._max_block_buffer:
+                    # Safety cap on unclosed block: strip tags and emit text so stream cannot stall
+                    stripped = self._strip_inline_delimiters(self._buffer)
+                    self._buffer = ""
+                    self._in_block_tag = None
+                    if stripped:
+                        out_parts.append(stripped)
+                break
+
+            m_open = _INTERNAL_BLOCK_OPEN_RE.search(self._buffer)
+            if m_open is not None:
+                prefix = self._buffer[: m_open.start()]
+                if prefix:
+                    cleaned_prefix = self._strip_inline_delimiters(prefix)
+                    if cleaned_prefix:
+                        out_parts.append(cleaned_prefix)
+                self._in_block_tag = m_open.group(1).lower()
+                self._buffer = self._buffer[m_open.end() :]
+                continue
+
+            # No opening block tag in buffer; check for tail hold before stripping inline delimiters
+            hold_idx = self._find_tail_hold_index(self._buffer)
+            if hold_idx is not None:
+                ready = self._buffer[:hold_idx]
+                self._buffer = self._buffer[hold_idx:]
+                if ready:
+                    cleaned_ready = self._strip_inline_delimiters(ready)
+                    if cleaned_ready:
+                        out_parts.append(cleaned_ready)
+                break
+
+            cleaned_all = self._strip_inline_delimiters(self._buffer)
+            self._buffer = ""
+            if cleaned_all:
+                out_parts.append(cleaned_all)
+            break
+
+        emitted = "".join(out_parts)
+        if not self._has_emitted and emitted:
+            emitted = emitted.lstrip("\r\n")
+            if emitted:
+                self._has_emitted = True
+        return emitted
+
+    def flush(self) -> str:
+        """Flush any remaining buffered text at stream end, stripping any internal tags."""
+        if not self._buffer:
+            return ""
+        rem = self._strip_inline_delimiters(self._buffer)
+        self._buffer = ""
+        self._in_block_tag = None
+        if not self._has_emitted and rem:
+            rem = rem.lstrip("\r\n")
+            if rem:
+                self._has_emitted = True
+        return rem

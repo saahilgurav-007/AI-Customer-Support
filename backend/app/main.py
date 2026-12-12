@@ -57,7 +57,7 @@ def create_app(
         app_name=cfg.APP_NAME,
         company_name=cfg.COMPANY_NAME,
         canary=canary,
-        version="support_v7.md",
+        version="support_v8.md",
     )
     system_prompt = unified_system_prompt if cfg.PROMPT_MODE == "unified" else no_context_system_prompt
 

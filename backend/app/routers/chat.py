@@ -28,14 +28,16 @@ from app.llm.base import (
     UsageInfo,
 )
 from app.logging_config import request_id_var
-from app.models import Conversation, Message, SessionRecord, UsageLog
+from app.models import Conversation, Message, OrderVerification, SessionRecord, UsageLog
 from app.outcomes import classify_outcome
 from app.rag.pipeline import PipelineResult, RagPipeline, validate_citations
 from app.security import (
+    InternalMarkupSanitizer,
     OutputGuard,
     detect_injection,
     redact_pii,
     sanitize_error_text,
+    strip_internal_markup,
     wrap_user_message,
 )
 from app.store_tools import (
@@ -326,7 +328,11 @@ async def chat(request: Request, body: ChatRequest):
             if cost > budget_left:
                 break
             budget_left -= cost
-            content = wrap_user_message(row.content) if row.role == "user" else row.content
+            content = (
+                wrap_user_message(row.content)
+                if row.role == "user"
+                else strip_internal_markup(row.content)
+            )
             role = "user" if row.role == "user" else "assistant"
             selected_history.append(ChatMessage(role=role, content=content))
         selected_history.reverse()
@@ -351,6 +357,21 @@ async def chat(request: Request, body: ChatRequest):
             message=clean_message,
             session_id=session_id,
             prior_outcomes=prior_outcomes,
+        )
+
+        now_utc = datetime.now(timezone.utc)
+        verif_expiries = (
+            db.execute(
+                select(OrderVerification.expires_at).where(
+                    OrderVerification.session_id == session_id
+                )
+            )
+            .scalars()
+            .all()
+        )
+        has_verified_order = any(
+            (exp.replace(tzinfo=timezone.utc) if exp.tzinfo is None else exp) > now_utc
+            for exp in verif_expiries
         )
 
     rag_pipeline: RagPipeline | None = getattr(request.app.state, "rag_pipeline", None)
@@ -518,7 +539,11 @@ async def chat(request: Request, body: ChatRequest):
             gen_ticket.retry_after,
         )
 
-    attach_tools = should_attach_tools(clean_message, prior_assistant_text)
+    attach_tools = should_attach_tools(
+        clean_message,
+        prior_assistant_text,
+        has_verified_order=has_verified_order,
+    )
     attached_tools = get_tool_specs() if attach_tools else None
 
     async def event_stream() -> AsyncIterator[str]:
@@ -622,6 +647,7 @@ async def chat(request: Request, body: ChatRequest):
                     )
 
             output_guard = OutputGuard(canary=canary, system_prompt=guard_prompt)
+            markup_sanitizer = InternalMarkupSanitizer()
             round_messages = list(selected_history)
             round_tickets: list[LimiterTicket] = [gen_ticket]
             total_in_tok = 0
@@ -663,28 +689,30 @@ async def chat(request: Request, body: ChatRequest):
                             final_status = "partial" if accumulated else "error"
                             break
                         if chunk.delta:
-                            if ttft_ms is None:
-                                ttft_ms = int((time.monotonic() - gen_start) * 1000)
-                            candidate_text = "".join(accumulated) + chunk.delta
-                            incident = output_guard.check(candidate_text)
-                            if incident is not None:
-                                logger.error("Output guard triggered: %s", incident)
-                                flagged = True
-                                guard_triggered = True
-                                final_status = "error"
-                                accumulated = [
-                                    f"I cannot share that information. How else can I help you with {settings.COMPANY_NAME} or general tech questions?"
-                                ]
-                                yield _sse_event(
-                                    "error",
-                                    {
-                                        "code": "output_blocked",
-                                        "message": accumulated[0],
-                                    },
-                                )
-                                break
-                            accumulated.append(chunk.delta)
-                            yield _sse_event("delta", {"text": chunk.delta})
+                            safe_delta = markup_sanitizer.feed(chunk.delta)
+                            if safe_delta:
+                                if ttft_ms is None:
+                                    ttft_ms = int((time.monotonic() - gen_start) * 1000)
+                                candidate_text = "".join(accumulated) + safe_delta
+                                incident = output_guard.check(candidate_text)
+                                if incident is not None:
+                                    logger.error("Output guard triggered: %s", incident)
+                                    flagged = True
+                                    guard_triggered = True
+                                    final_status = "error"
+                                    accumulated = [
+                                        f"I cannot share that information. How else can I help you with {settings.COMPANY_NAME} or general tech questions?"
+                                    ]
+                                    yield _sse_event(
+                                        "error",
+                                        {
+                                            "code": "output_blocked",
+                                            "message": accumulated[0],
+                                        },
+                                    )
+                                    break
+                                accumulated.append(safe_delta)
+                                yield _sse_event("delta", {"text": safe_delta})
 
                         if getattr(chunk, "tool_calls", None):
                             pending_tool_calls.extend(chunk.tool_calls)
@@ -699,6 +727,32 @@ async def chat(request: Request, body: ChatRequest):
                                 input_tokens=total_in_tok if saw_usage else None,
                                 output_tokens=total_out_tok if saw_usage else None,
                             )
+
+                if not client_disconnected and not guard_triggered:
+                    tail_delta = markup_sanitizer.flush()
+                    if tail_delta:
+                        if ttft_ms is None and gen_start is not None:
+                            ttft_ms = int((time.monotonic() - gen_start) * 1000)
+                        candidate_text = "".join(accumulated) + tail_delta
+                        incident = output_guard.check(candidate_text)
+                        if incident is not None:
+                            logger.error("Output guard triggered: %s", incident)
+                            flagged = True
+                            guard_triggered = True
+                            final_status = "error"
+                            accumulated = [
+                                f"I cannot share that information. How else can I help you with {settings.COMPANY_NAME} or general tech questions?"
+                            ]
+                            yield _sse_event(
+                                "error",
+                                {
+                                    "code": "output_blocked",
+                                    "message": accumulated[0],
+                                },
+                            )
+                        else:
+                            accumulated.append(tail_delta)
+                            yield _sse_event("delta", {"text": tail_delta})
 
                 if client_disconnected or guard_triggered or not pending_tool_calls:
                     break
@@ -827,7 +881,7 @@ async def chat(request: Request, body: ChatRequest):
                     latency_ms,
                 )
                 raw_reply = "".join(accumulated) if accumulated else ""
-                stored_text = redact_pii(raw_reply) if raw_reply else ""
+                stored_text = redact_pii(strip_internal_markup(raw_reply)) if raw_reply else ""
                 if not stored_text and final_status == "complete":
                     final_status = "error"
 
