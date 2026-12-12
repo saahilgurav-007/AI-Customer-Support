@@ -87,3 +87,21 @@ This document covers the threat model and implemented controls for Phase 3A stor
   - All ticket summaries (`summary_redacted`), IDs, categories, and audit log fields on `/staff` are rendered strictly as React plain-text nodes (no `dangerouslySetInnerHTML` or `innerHTML`), preventing stored XSS from customer-submitted ticket content.
 - **Server-Side Authority**:
   - Hiding the Audit Log tab for `agent` users in the UI is purely presentational; `GET /api/staff/audit` enforces `admin`-only access on the server (`403 Forbidden` for `agent`).
+
+## 9. Phase 4C.1 Admin Document Upload & Approval Controls
+
+- **Admin-Only Lifecycle & Immutability**:
+  - All `/api/staff/documents*` endpoints require `admin` role (`401` unauthenticated, `403` for `agent`).
+  - Uploaded content is immutable after creation; edits require a new upload.
+  - Server-generated `upl_<hex>` IDs are used for storage and Qdrant `doc_id`; titles are never used as file paths.
+- **Input Validation & Untrusted-Data Wrapping**:
+  - Rejects empty content, null bytes (`\x00`), `U+FFFD`, oversized payloads (`> 100 KB` UTF-8 -> `413`), duplicate titles/hashes (including clashes with the 25 built-in documents -> `409`), and titles containing control chars, `<`, `>`, or `[S#]` citation lookalikes (`400`).
+  - Approved uploaded text remains untrusted data: `format_retrieved_context()` escapes `<`, `>`, `"`, and `&`, and `InternalMarkupSanitizer` strips any leaked internal delimiters from model output. Content is never rendered or executed server-side.
+- **Database-Gated Retrieval & Safe Revocation**:
+  - `pending`, `rejected`, and `revoked` documents are never written to Qdrant (only `approve` chunks and embeds, with no automatic retry loop on embedding failure).
+  - `Retriever` verifies `uploaded_documents.status == 'approved'` in SQLite on every retrieval path (both vector-only and lexical-boosted) and excludes uploaded hits if unapproved or if the DB check fails.
+  - `revoke` commits `status = 'revoked'` in SQLite before deleting vectors from Qdrant.
+- **Audit Hygiene**:
+  - `doc_upload`, `doc_approve`, `doc_reject`, and `doc_revoke` audit events record document IDs and titles only — never document content.
+- **Trust Boundary Limitation**:
+  - Approval gates prevent unreviewed uploads from entering the RAG index, but **a careless or malicious admin can still approve false facts** (the system verifies admin authorization and format/size constraints, not factual truth).

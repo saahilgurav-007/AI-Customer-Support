@@ -17,8 +17,15 @@ from app.db import create_db_engine, create_session_factory, ensure_database_mig
 from app.llm.base import EmbeddingProvider
 from app.llm.gemini import GeminiEmbeddingProvider
 from app.logging_config import setup_logging
-from app.models import DocumentRecord, IndexMeta, utcnow
-from app.rag.chunker import ParsedDocument, TextChunk, chunk_document, format_chunk_for_embedding, parse_front_matter
+from app.models import DocumentRecord, IndexMeta, UploadedDocument, utcnow
+from app.rag.chunker import (
+    DocumentMeta,
+    ParsedDocument,
+    TextChunk,
+    chunk_document,
+    format_chunk_for_embedding,
+    parse_front_matter,
+)
 from app.rag.safety import scan_document_safety
 from app.rag.vector_store import LocalQdrantVectorStore, VectorStore, VectorStoreLockError
 
@@ -249,11 +256,33 @@ def ingest_corpus(
             for rec in db.execute(select(DocumentRecord)).scalars().all()
         }
 
+    approved_uploads_to_index: list[tuple[UploadedDocument, list[TextChunk]]] = []
     if reindex and not dry_run:
         with session_factory() as db:
             db.execute(delete(DocumentRecord))
             db.execute(delete(IndexMeta))
+            approved_uploads = (
+                db.execute(select(UploadedDocument).where(UploadedDocument.status == "approved"))
+                .scalars()
+                .all()
+            )
             db.commit()
+        for upl in approved_uploads:
+            parsed_upl = ParsedDocument(
+                meta=DocumentMeta(
+                    title=upl.title,
+                    doc_id=upl.id,
+                    version=1,
+                    updated=upl.created_at.date().isoformat(),
+                    superseded=False,
+                ),
+                body=upl.content,
+                path=f"uploaded:{upl.id}",
+                content_hash=upl.content_hash,
+            )
+            upl_chunks = chunk_document(parsed_upl)
+            if upl_chunks:
+                approved_uploads_to_index.append((upl, upl_chunks))
         existing_records = {}
         meta = None
 
@@ -345,6 +374,8 @@ def ingest_corpus(
     all_texts: list[str] = []
     for _, chunks in to_index:
         all_texts.extend(format_chunk_for_embedding(c) for c in chunks)
+    for _, upl_chunks in approved_uploads_to_index:
+        all_texts.extend(format_chunk_for_embedding(c) for c in upl_chunks)
 
     embedding_calls = 0
     vector_size = meta.vector_size if meta else None
@@ -369,6 +400,10 @@ def ingest_corpus(
             if not reindex:
                 vector_store.delete_by_doc_id(doc.meta.doc_id)
             vector_store.upsert_chunks(chunks, doc_vecs, version=doc.meta.version)
+        for upl, upl_chunks in approved_uploads_to_index:
+            upl_vecs = batch_res.vectors[offset : offset + len(upl_chunks)]
+            offset += len(upl_chunks)
+            vector_store.upsert_chunks(upl_chunks, upl_vecs, version=1)
     elif reindex and vector_size is not None:
         vector_store.ensure_collection(vector_size=vector_size, recreate=True)
 

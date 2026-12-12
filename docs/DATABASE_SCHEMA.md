@@ -52,5 +52,15 @@ SQLite database managed via SQLAlchemy 2 (`backend/app/models.py`) and Alembic m
   - `id` (PK), `username` (`String(64)`), `ip_hash` (`String(64)`), `success` (`Boolean`), `at`
 - **`staff_audit_log`**:
   - `id` (PK), `staff_user_id` (FK -> `staff_users.id` SET NULL, nullable), `username` (nullable)
-  - `event_type` (`login_success` | `login_failure` | `logout` | `ticket_view` | `ticket_status_change`)
+  - `event_type` (`login_success` | `login_failure` | `logout` | `ticket_view` | `ticket_status_change` | `doc_upload` | `doc_approve` | `doc_reject` | `doc_revoke`)
   - `target_type` (nullable), `target_id` (nullable), `detail_json` (nullable), `ip_hash` (`String(64)`), `created_at`
+
+## Phase 4C.1 Admin Uploaded Documents Table (0008)
+
+- **`uploaded_documents`**:
+  - `id` (`String(64)`, PK, server-generated `upl_<16hex>`)
+  - `title` (`String(256)`, UNIQUE), `content` (`Text`, immutable), `content_hash` (`String(64)`, UNIQUE, SHA-256 hex)
+  - `status` (`String(16)`: `pending` | `approved` | `rejected` | `revoked`, indexed), `chunk_count` (`Integer`)
+  - `uploaded_by` (FK -> `staff_users.id` SET NULL, nullable), `uploaded_by_username` (nullable), `created_at`
+  - `reviewed_by` (FK -> `staff_users.id` SET NULL, nullable), `reviewed_by_username` (nullable), `reviewed_at` (nullable)
+  - `revoked_by` (FK -> `staff_users.id` SET NULL, nullable), `revoked_by_username` (nullable), `revoked_at` (nullable)

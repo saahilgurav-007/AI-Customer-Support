@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import random
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
@@ -16,12 +18,29 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 
 from app.auth import StaffPrincipal, require_staff_role
-from app.models import StaffAuditLog, StaffLoginAttempt, StaffSession, StaffUser, Ticket
+from app.models import (
+    DocumentRecord,
+    StaffAuditLog,
+    StaffLoginAttempt,
+    StaffSession,
+    StaffUser,
+    Ticket,
+    UploadedDocument,
+)
+from app.rag.chunker import (
+    DocumentMeta,
+    ParsedDocument,
+    chunk_document,
+    format_chunk_for_embedding,
+    parse_front_matter,
+)
+from app.rag.ingest import DEFAULT_CORPUS_DIR
 from app.security import (
     generate_staff_token,
     hash_ip,
     hash_password,
     hash_staff_token,
+    sanitize_error_text,
     verify_password,
 )
 
@@ -45,6 +64,16 @@ class StaffLoginRequest(BaseModel):
 
 class TicketStatusUpdateRequest(BaseModel):
     status: Literal["open", "in_progress", "resolved", "closed"]
+
+
+class DocumentUploadRequest(BaseModel):
+    title: str
+    content: str
+
+
+MAX_UPLOAD_CONTENT_BYTES = 100 * 1024
+MAX_UPLOAD_TITLE_LEN = 200
+_CITATION_LOOKALIKE_RE = re.compile(r"\[\s*S\d+", re.IGNORECASE)
 
 
 def _lockout_response(detail: str, retry_after: int) -> JSONResponse:
@@ -398,3 +427,419 @@ def staff_list_audit_log(
             ],
             "total": total,
         }
+
+
+def _validate_upload_title(raw_title: str) -> str:
+    if "\x00" in raw_title or "\ufffd" in raw_title:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Title contains invalid characters.",
+        )
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_title):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Title must not contain control characters or newlines.",
+        )
+    clean_title = raw_title.strip()
+    if not clean_title:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Title cannot be empty.",
+        )
+    if len(clean_title) > MAX_UPLOAD_TITLE_LEN:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Title cannot exceed {MAX_UPLOAD_TITLE_LEN} characters.",
+        )
+    if "<" in clean_title or ">" in clean_title or _CITATION_LOOKALIKE_RE.search(clean_title):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Title must not contain angle brackets or citation-like markers.",
+        )
+    return clean_title
+
+
+def _validate_upload_content(raw_content: str) -> tuple[str, str]:
+    if "\x00" in raw_content:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Content must not contain null bytes.",
+        )
+    if "\ufffd" in raw_content:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Content contains invalid replacement character (U+FFFD).",
+        )
+    content_bytes = raw_content.encode("utf-8")
+    if len(content_bytes) > MAX_UPLOAD_CONTENT_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Content exceeds maximum size of 100 KB UTF-8.",
+        )
+    if not raw_content.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Content cannot be empty.",
+        )
+    content_hash = hashlib.sha256(content_bytes).hexdigest()
+    return raw_content, content_hash
+
+
+def _builtin_titles_and_hashes(db) -> tuple[set[str], set[str]]:
+    titles: set[str] = set()
+    hashes: set[str] = set()
+    for row in db.execute(select(DocumentRecord.title, DocumentRecord.content_hash)).all():
+        if row[0]:
+            titles.add(row[0].strip().lower())
+        if row[1]:
+            hashes.add(row[1])
+    if DEFAULT_CORPUS_DIR.is_dir():
+        for md_path in sorted(DEFAULT_CORPUS_DIR.glob("*.md")):
+            try:
+                parsed = parse_front_matter(md_path.read_text(encoding="utf-8"), path=md_path.name)
+            except Exception:
+                continue
+            titles.add(parsed.meta.title.strip().lower())
+            hashes.add(parsed.content_hash)
+            hashes.add(hashlib.sha256(parsed.body.encode("utf-8")).hexdigest())
+            hashes.add(hashlib.sha256(parsed.body.strip().encode("utf-8")).hexdigest())
+    return titles, hashes
+
+
+def _serialize_uploaded_doc(doc: UploadedDocument, *, include_content: bool = False) -> dict[str, object]:
+    data: dict[str, object] = {
+        "id": doc.id,
+        "title": doc.title,
+        "content_hash": doc.content_hash,
+        "status": doc.status,
+        "chunk_count": doc.chunk_count,
+        "uploaded_by": doc.uploaded_by,
+        "uploaded_by_username": doc.uploaded_by_username,
+        "created_at": doc.created_at.isoformat(),
+        "reviewed_by": doc.reviewed_by,
+        "reviewed_by_username": doc.reviewed_by_username,
+        "reviewed_at": doc.reviewed_at.isoformat() if doc.reviewed_at else None,
+        "revoked_by": doc.revoked_by,
+        "revoked_by_username": doc.revoked_by_username,
+        "revoked_at": doc.revoked_at.isoformat() if doc.revoked_at else None,
+    }
+    if include_content:
+        data["content"] = doc.content
+    return data
+
+
+@router.post("/documents", status_code=status.HTTP_201_CREATED)
+def staff_upload_document(
+    request: Request,
+    body: DocumentUploadRequest,
+    principal: StaffPrincipal = Depends(require_staff_role("admin")),
+):
+    clean_title = _validate_upload_title(body.title)
+    content, content_hash = _validate_upload_content(body.content)
+
+    settings = request.app.state.settings
+    session_factory = request.app.state.session_factory
+    client_ip = request.client.host if request.client else "unknown"
+    ip_hashed = hash_ip(client_ip, settings.SESSION_SECRET)
+    now = datetime.now(timezone.utc)
+
+    with session_factory() as db:
+        builtin_titles, builtin_hashes = _builtin_titles_and_hashes(db)
+        if clean_title.lower() in builtin_titles:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A built-in document with this title already exists.",
+            )
+        if content_hash in builtin_hashes:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A built-in document with identical content already exists.",
+            )
+
+        existing_title = db.execute(
+            select(UploadedDocument.id).where(
+                func.lower(func.trim(UploadedDocument.title)) == clean_title.lower()
+            )
+        ).scalar_one_or_none()
+        if existing_title is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A document with this title already exists.",
+            )
+
+        existing_hash = db.execute(
+            select(UploadedDocument.id).where(UploadedDocument.content_hash == content_hash)
+        ).scalar_one_or_none()
+        if existing_hash is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A document with identical content already exists.",
+            )
+
+        doc = UploadedDocument(
+            id=f"upl_{uuid.uuid4().hex[:16]}",
+            title=clean_title,
+            content=content,
+            content_hash=content_hash,
+            status="pending",
+            chunk_count=0,
+            uploaded_by=principal.user_id,
+            uploaded_by_username=principal.username,
+            created_at=now,
+        )
+        db.add(doc)
+        _record_audit(
+            db,
+            staff_user_id=principal.user_id,
+            username=principal.username,
+            event_type="doc_upload",
+            ip_hash=ip_hashed,
+            target_type="uploaded_document",
+            target_id=doc.id,
+            detail={"title": doc.title},
+            now=now,
+        )
+        db.commit()
+        return _serialize_uploaded_doc(doc, include_content=False)
+
+
+@router.get("/documents")
+def staff_list_documents(
+    request: Request,
+    status_filter: Literal["pending", "approved", "rejected", "revoked"] | None = Query(
+        default=None, alias="status"
+    ),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    _principal: StaffPrincipal = Depends(require_staff_role("admin")),
+):
+    session_factory = request.app.state.session_factory
+    with session_factory() as db:
+        count_stmt = select(func.count(UploadedDocument.id))
+        list_stmt = select(UploadedDocument).order_by(
+            UploadedDocument.created_at.desc(), UploadedDocument.id.desc()
+        )
+        if status_filter is not None:
+            count_stmt = count_stmt.where(UploadedDocument.status == status_filter)
+            list_stmt = list_stmt.where(UploadedDocument.status == status_filter)
+
+        total = db.execute(count_stmt).scalar_one() or 0
+        rows = db.execute(list_stmt.limit(limit).offset(offset)).scalars().all()
+        return {
+            "documents": [_serialize_uploaded_doc(d, include_content=False) for d in rows],
+            "total": total,
+        }
+
+
+@router.get("/documents/{doc_id}")
+def staff_get_document(
+    request: Request,
+    doc_id: str,
+    _principal: StaffPrincipal = Depends(require_staff_role("admin")),
+):
+    session_factory = request.app.state.session_factory
+    with session_factory() as db:
+        doc = db.get(UploadedDocument, doc_id.strip())
+        if doc is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+        return _serialize_uploaded_doc(doc, include_content=True)
+
+
+@router.post("/documents/{doc_id}/approve")
+def staff_approve_document(
+    request: Request,
+    doc_id: str,
+    principal: StaffPrincipal = Depends(require_staff_role("admin")),
+):
+    settings = request.app.state.settings
+    session_factory = request.app.state.session_factory
+    client_ip = request.client.host if request.client else "unknown"
+    ip_hashed = hash_ip(client_ip, settings.SESSION_SECRET)
+    now = datetime.now(timezone.utc)
+
+    rag_pipeline = getattr(request.app.state, "rag_pipeline", None)
+    embedder = rag_pipeline.embedder if rag_pipeline is not None else None
+    vector_store = rag_pipeline.vector_store if rag_pipeline is not None else None
+
+    with session_factory() as db:
+        doc = db.get(UploadedDocument, doc_id.strip())
+        if doc is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+        if doc.status != "pending":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot approve document with status '{doc.status}'.",
+            )
+        if embedder is None or vector_store is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Embedding or vector store service unavailable.",
+            )
+
+        parsed = ParsedDocument(
+            meta=DocumentMeta(
+                title=doc.title,
+                doc_id=doc.id,
+                version=1,
+                updated=doc.created_at.date().isoformat(),
+                superseded=False,
+            ),
+            body=doc.content,
+            path=f"uploaded:{doc.id}",
+            content_hash=doc.content_hash,
+        )
+        chunks = chunk_document(parsed)
+        if not chunks:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Document produced no indexable chunks.",
+            )
+
+        texts = [format_chunk_for_embedding(c) for c in chunks]
+        try:
+            batch_res = embedder.embed_documents(texts)
+            if len(batch_res.vectors) != len(chunks) or batch_res.vector_size <= 0:
+                raise RuntimeError("Invalid embedding response")
+        except Exception as exc:
+            logger.warning(
+                "Document approval embedding failed for doc_id=%s: %s",
+                doc.id,
+                sanitize_error_text(str(exc)),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Embedding service failed; document remains pending.",
+            ) from None
+
+        try:
+            vector_store.ensure_collection(vector_size=batch_res.vector_size, recreate=False)
+            vector_store.upsert_chunks(chunks, batch_res.vectors, version=1)
+        except Exception as exc:
+            logger.warning(
+                "Document approval vector upsert failed for doc_id=%s: %s",
+                doc.id,
+                sanitize_error_text(str(exc)),
+            )
+            try:
+                vector_store.delete_by_doc_id(doc.id)
+            except Exception:
+                pass
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Vector indexing failed; document remains pending.",
+            ) from None
+
+        doc.status = "approved"
+        doc.chunk_count = len(chunks)
+        doc.reviewed_by = principal.user_id
+        doc.reviewed_by_username = principal.username
+        doc.reviewed_at = now
+        _record_audit(
+            db,
+            staff_user_id=principal.user_id,
+            username=principal.username,
+            event_type="doc_approve",
+            ip_hash=ip_hashed,
+            target_type="uploaded_document",
+            target_id=doc.id,
+            detail={"title": doc.title, "chunks": str(len(chunks))},
+            now=now,
+        )
+        db.commit()
+        return _serialize_uploaded_doc(doc, include_content=False)
+
+
+@router.post("/documents/{doc_id}/reject")
+def staff_reject_document(
+    request: Request,
+    doc_id: str,
+    principal: StaffPrincipal = Depends(require_staff_role("admin")),
+):
+    settings = request.app.state.settings
+    session_factory = request.app.state.session_factory
+    client_ip = request.client.host if request.client else "unknown"
+    ip_hashed = hash_ip(client_ip, settings.SESSION_SECRET)
+    now = datetime.now(timezone.utc)
+
+    with session_factory() as db:
+        doc = db.get(UploadedDocument, doc_id.strip())
+        if doc is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+        if doc.status != "pending":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot reject document with status '{doc.status}'.",
+            )
+        doc.status = "rejected"
+        doc.reviewed_by = principal.user_id
+        doc.reviewed_by_username = principal.username
+        doc.reviewed_at = now
+        _record_audit(
+            db,
+            staff_user_id=principal.user_id,
+            username=principal.username,
+            event_type="doc_reject",
+            ip_hash=ip_hashed,
+            target_type="uploaded_document",
+            target_id=doc.id,
+            detail={"title": doc.title},
+            now=now,
+        )
+        db.commit()
+        return _serialize_uploaded_doc(doc, include_content=False)
+
+
+@router.post("/documents/{doc_id}/revoke")
+def staff_revoke_document(
+    request: Request,
+    doc_id: str,
+    principal: StaffPrincipal = Depends(require_staff_role("admin")),
+):
+    settings = request.app.state.settings
+    session_factory = request.app.state.session_factory
+    client_ip = request.client.host if request.client else "unknown"
+    ip_hashed = hash_ip(client_ip, settings.SESSION_SECRET)
+    now = datetime.now(timezone.utc)
+
+    rag_pipeline = getattr(request.app.state, "rag_pipeline", None)
+    vector_store = rag_pipeline.vector_store if rag_pipeline is not None else None
+
+    with session_factory() as db:
+        doc = db.get(UploadedDocument, doc_id.strip())
+        if doc is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+        if doc.status != "approved":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot revoke document with status '{doc.status}'.",
+            )
+        doc.status = "revoked"
+        doc.revoked_by = principal.user_id
+        doc.revoked_by_username = principal.username
+        doc.revoked_at = now
+        doc.chunk_count = 0
+        _record_audit(
+            db,
+            staff_user_id=principal.user_id,
+            username=principal.username,
+            event_type="doc_revoke",
+            ip_hash=ip_hashed,
+            target_type="uploaded_document",
+            target_id=doc.id,
+            detail={"title": doc.title},
+            now=now,
+        )
+        db.commit()
+        serialized = _serialize_uploaded_doc(doc, include_content=False)
+
+    if vector_store is not None:
+        try:
+            vector_store.delete_by_doc_id(doc.id)
+        except Exception as exc:
+            logger.warning(
+                "Failed to delete vectors for revoked doc_id=%s: %s",
+                doc.id,
+                sanitize_error_text(str(exc)),
+            )
+
+    return serialized

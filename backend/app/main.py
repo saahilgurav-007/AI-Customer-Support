@@ -87,6 +87,7 @@ def create_app(
                     output_dimensionality=cfg.GEMINI_EMBED_DIM,
                     batch_size=cfg.EMBED_BATCH_SIZE,
                     batch_delay_seconds=cfg.EMBED_BATCH_DELAY_SECONDS,
+                    doc_max_retries=0,
                 )
                 if vector_store is not None
                 else None
@@ -105,6 +106,7 @@ def create_app(
             prompt_mode=cfg.PROMPT_MODE,
             unified_system_prompt=unified_system_prompt,
             noise_floor_score=cfg.RAG_NOISE_FLOOR,
+            session_factory=session_factory,
         )
 
     traffic = TrafficController(

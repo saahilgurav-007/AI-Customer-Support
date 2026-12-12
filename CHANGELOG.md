@@ -1,5 +1,12 @@
 # Changelog
 
+## Phase 4C.1 — Admin Document Upload with Approval (Backend Only) (2026-12-13)
+
+- **Migration & Model (`backend/alembic/versions/0008_uploaded_documents.py`, `backend/app/models.py`)**: Added `uploaded_documents` table (`id`, `title`, `content`, `content_hash`, `status` `pending`/`approved`/`rejected`/`revoked`, `chunk_count`, uploader/reviewer/revoker metadata and timestamps). Backed up SQLite (`dmax_support.db.bak-phase4b`) and Qdrant (`qdrant.bak-phase4b`) prior to migration.
+- **Admin Document API (`backend/app/routers/staff.py`, `backend/app/llm/gemini.py`)**: Added admin-only endpoints (`POST /api/staff/documents`, `GET /api/staff/documents`, `GET /api/staff/documents/{doc_id}`, `POST /api/staff/documents/{doc_id}/approve`, `POST /api/staff/documents/{doc_id}/reject`, `POST /api/staff/documents/{doc_id}/revoke`) with 100 KB UTF-8 limit (`413`), encoding/null-byte/title validation (`400`), duplicate title/hash checks including built-in 25 docs (`409`), invalid status transition checks (`409`), no-retry embedding on approval with `503` rollback on failure, revoke-in-DB-before-Qdrant-delete, and audit logging (`doc_upload`, `doc_approve`, `doc_reject`, `doc_revoke` with IDs/titles only).
+- **DB-Gated Retrieval & Re-Ingestion (`backend/app/rag/retriever.py`, `backend/app/rag/pipeline.py`, `backend/app/rag/ingest.py`, `backend/app/main.py`)**: Enforced `uploaded_documents.status == 'approved'` verification in `Retriever` across both vector and lexical-boosted paths (excluding uploaded hits if unapproved or if DB check fails), and updated `ingest_corpus(..., reindex=True)` to preserve/re-embed approved uploads.
+- **Docs & Tests (`docs/API_DOCUMENTATION.md`, `docs/SECURITY.md`, `docs/DATABASE_SCHEMA.md`, `backend/tests/test_phase4c1_admin_docs.py`)**: Documented endpoints, schema, and the trust-boundary limitation that a careless or malicious admin can still approve false facts; added Phase 4C.1 test coverage.
+
 ## Phase 4B.1 — Dark Mode Form Controls & Autofill Fix (2026-12-13)
 
 - **Root Cause**: `tokens.css` and `globals.css` did not set `color-scheme: light` / `color-scheme: dark`, `select option` surface/text colors, `::placeholder` token styling, or `:-webkit-autofill` background/text overrides—causing native `<select>` popups and autofilled `<input>` fields on `/staff` to stay white in dark mode.

@@ -350,6 +350,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         batch_delay_seconds: float = 0.5,
         max_retries: int = 5,
         base_backoff: float = 2.0,
+        doc_max_retries: int | None = None,
     ) -> None:
         register_secret(api_key)
         self._api_key = api_key
@@ -359,17 +360,25 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         self._batch_size = max(1, batch_size)
         self._batch_delay = max(0.0, batch_delay_seconds)
         self._max_retries = max_retries
+        self._doc_max_retries = max_retries if doc_max_retries is None else max(0, doc_max_retries)
         self._base_backoff = base_backoff
 
     @property
     def model_name(self) -> str:
         return self._model
 
-    def _embed_batch(self, contents: list[str], task_type: str) -> list[list[float]]:
+    def _embed_batch(
+        self,
+        contents: list[str],
+        task_type: str,
+        *,
+        max_retries: int | None = None,
+    ) -> list[list[float]]:
         cfg_kwargs: dict[str, object] = {"task_type": task_type}
         if self._output_dim is not None:
             cfg_kwargs["output_dimensionality"] = self._output_dim
         config = types.EmbedContentConfig(**cfg_kwargs)
+        retries_allowed = self._max_retries if max_retries is None else max_retries
 
         attempt = 0
         while True:
@@ -386,14 +395,14 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                         "The AI service rejected the API key. Check backend/.env."
                     ) from None
                 if is_rate_limit_error(exc) or isinstance(exc, (OSError, ConnectionError, TimeoutError)):
-                    if attempt < self._max_retries:
+                    if attempt < retries_allowed:
                         delay = self._base_backoff * (2**attempt)
                         attempt += 1
                         logger.warning(
                             "Gemini embed transient error (%s) on attempt %d/%d, retrying in %.1fs",
                             type(exc).__name__,
                             attempt,
-                            self._max_retries,
+                            retries_allowed,
                             delay,
                         )
                         time.sleep(delay)
@@ -439,7 +448,11 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
             if api_calls > 0 and self._batch_delay > 0:
                 time.sleep(self._batch_delay)
             batch = texts[start : start + self._batch_size]
-            batch_vecs = self._embed_batch(batch, task_type="RETRIEVAL_DOCUMENT")
+            batch_vecs = self._embed_batch(
+                batch,
+                task_type="RETRIEVAL_DOCUMENT",
+                max_retries=self._doc_max_retries,
+            )
             all_vectors.extend(batch_vecs)
             api_calls += 1
 

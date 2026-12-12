@@ -6,10 +6,17 @@ import logging
 import re
 import time
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
+
+from sqlalchemy import select
 
 from app.llm.base import EmbeddingProvider
+from app.models import UploadedDocument
 from app.rag.vector_store import SearchHit, VectorStore
 from app.security import redact_pii
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session, sessionmaker
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +217,7 @@ class Retriever:
         default_min_score: float | None = None,
         lexical_boost_per_token: float = 0.0,
         lexical_boost_cap: float = 0.0,
+        session_factory: sessionmaker[Session] | None = None,
     ) -> None:
         self._embedder = embedder
         self._vector_store = vector_store
@@ -217,6 +225,41 @@ class Retriever:
         self._default_min_score = default_min_score
         self._boost_per_token = max(0.0, lexical_boost_per_token)
         self._boost_cap = max(0.0, lexical_boost_cap)
+        self._session_factory = session_factory
+
+    def _filter_unapproved_uploads(self, hits: list[SearchHit]) -> list[SearchHit]:
+        """Verify uploaded documents are approved in DB; exclude them if unapproved or check fails."""
+        if not hits:
+            return hits
+        if self._session_factory is None:
+            return [h for h in hits if not h.doc_id.startswith("upl_")]
+
+        doc_ids = {h.doc_id for h in hits}
+        try:
+            with self._session_factory() as db:
+                rows = db.execute(
+                    select(UploadedDocument.id, UploadedDocument.status).where(
+                        UploadedDocument.id.in_(doc_ids)
+                    )
+                ).all()
+            status_by_id = {str(row[0]): str(row[1]) for row in rows}
+        except Exception as exc:
+            logger.warning(
+                "Uploaded document status check failed (%s); excluding uploaded hits",
+                type(exc).__name__,
+            )
+            return [h for h in hits if not h.doc_id.startswith("upl_")]
+
+        filtered: list[SearchHit] = []
+        for hit in hits:
+            if hit.doc_id in status_by_id:
+                if status_by_id[hit.doc_id] == "approved":
+                    filtered.append(hit)
+            elif hit.doc_id.startswith("upl_"):
+                continue
+            else:
+                filtered.append(hit)
+        return filtered
 
     def retrieve_with_timings(
         self,
@@ -240,6 +283,7 @@ class Retriever:
             top_k=fetch_k,
             min_score=None if use_boost else threshold,
         )
+        raw_hits = self._filter_unapproved_uploads(raw_hits)
         if use_boost and raw_hits:
             boosted: list[SearchHit] = []
             for hit in raw_hits:

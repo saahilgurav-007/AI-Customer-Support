@@ -274,3 +274,29 @@ class StaffAuditLog(Base):
     detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     ip_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class UploadedDocument(Base):
+    __tablename__ = "uploaded_documents"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(String(256), unique=True, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False, index=True)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    uploaded_by: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("staff_users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    uploaded_by_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    reviewed_by: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("staff_users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_by_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("staff_users.id", ondelete="SET NULL"), nullable=True
+    )
+    revoked_by_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

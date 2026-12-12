@@ -14,6 +14,8 @@ from app.rag.vector_store import SearchHit, VectorStore, VectorStoreLockError
 from app.security import redact_pii
 
 if TYPE_CHECKING:
+    from sqlalchemy.orm import Session, sessionmaker
+
     from app.traffic import AsyncSlidingWindowLimiter
 
 logger = logging.getLogger(__name__)
@@ -142,6 +144,7 @@ class RagPipeline:
         prompt_mode: Literal["two_mode", "unified"] = "two_mode",
         unified_system_prompt: str | None = None,
         noise_floor_score: float = 0.5696,
+        session_factory: sessionmaker[Session] | None = None,
     ) -> None:
         if prompt_mode not in ("two_mode", "unified"):
             raise ValueError(f"Unsupported prompt_mode: {prompt_mode!r}")
@@ -164,10 +167,19 @@ class RagPipeline:
                 default_min_score=None,
                 lexical_boost_per_token=lexical_boost_per_token,
                 lexical_boost_cap=lexical_boost_cap,
+                session_factory=session_factory,
             )
             if embedder is not None and vector_store is not None
             else None
         )
+
+    @property
+    def embedder(self) -> EmbeddingProvider | None:
+        return self._embedder
+
+    @property
+    def vector_store(self) -> VectorStore | None:
+        return self._vector_store
 
     @property
     def prompt_mode(self) -> Literal["two_mode", "unified"]:

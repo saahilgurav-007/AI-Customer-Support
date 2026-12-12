@@ -92,3 +92,34 @@ Staff tokens are opaque random tokens (`dmax_staff_...`) stored as SHA-256 hashe
 - `enable --username <name>`: Re-enable a disabled staff user.
 - `reset-password --username <name>`: Reset a staff user's password (prompts interactively via `getpass` with confirmation) and revoke all active sessions.
 - `unlock --username <name>`: Clear failed login attempts (`staff_login_attempts`) for `<name>` and local IP addresses (`127.0.0.1`, `::1`, `localhost`, `testclient`).
+
+## Admin Document Upload & Approval Endpoints (Phase 4C.1)
+
+All endpoints below require an `admin` staff Bearer token (`401` if unauthenticated/invalid/expired/revoked/disabled, `403` if `agent`).
+
+### `POST /api/staff/documents`
+- **Body**: `{ "title": string, "content": string }` (plain text or Markdown, max 100 KB UTF-8).
+- **Validation**:
+  - `400`: empty title/content, null bytes (`\x00`), `U+FFFD`, control chars/newlines in title, angle brackets (`<`/`>`), or citation-like markers (`[S#]`) in title.
+  - `413`: content exceeds 100 KB UTF-8.
+  - `409`: duplicate title (case-insensitive) or duplicate SHA-256 content hash (including clashes with the 25 built-in corpus documents).
+- **Response**: `201 Created` with document metadata (`status: "pending"`, server-generated `id` `upl_<hex>`, `chunk_count: 0`). Never writes to Qdrant. Records `doc_upload` audit event (id and title only).
+
+### `GET /api/staff/documents`
+- **Query**: `status` (`pending` | `approved` | `rejected` | `revoked`, optional), `limit` (1–200, default 50), `offset` (>= 0, default 0).
+- **Response**: `200`: `{ "documents": [...], "total": int }` (metadata only, without `content`).
+
+### `GET /api/staff/documents/{doc_id}`
+- **Response**: `200`: document metadata including full `content`; `404` if not found.
+
+### `POST /api/staff/documents/{doc_id}/approve`
+- **Response**:
+  - `200`: chunks and embeds the document using the running process's Qdrant client and embedder (no automatic retry loop), sets `status: "approved"`, records `doc_approve` audit event.
+  - `404` if not found; `409` if current status is not `pending`.
+  - `503` if embedding or vector indexing fails (document remains `pending` with zero chunks in Qdrant).
+
+### `POST /api/staff/documents/{doc_id}/reject`
+- **Response**: `200`: sets `status: "rejected"`, records `doc_reject` audit event; `404` if not found; `409` if current status is not `pending`.
+
+### `POST /api/staff/documents/{doc_id}/revoke`
+- **Response**: `200`: sets `status: "revoked"` in SQLite first (with `doc_revoke` audit event), then deletes vectors from Qdrant; `404` if not found; `409` if current status is not `approved`.
