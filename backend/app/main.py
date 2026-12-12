@@ -19,7 +19,7 @@ from app.logging_config import request_id_var, setup_logging
 from app.prompts import load_system_prompt
 from app.rag.pipeline import RagPipeline
 from app.rag.vector_store import LocalQdrantVectorStore, VectorStoreLockError
-from app.routers import chat, health, session, store
+from app.routers import chat, health, session, staff, store
 from app.security import generate_canary, register_secret, sanitize_error_text
 from app.traffic import TrafficController
 
@@ -183,7 +183,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=cfg.allowed_origins_list,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
         expose_headers=["Retry-After"],
     )
@@ -203,6 +203,7 @@ def create_app(
     app.include_router(session.router)
     app.include_router(chat.router)
     app.include_router(store.router)
+    app.include_router(staff.router)
 
     return app
 

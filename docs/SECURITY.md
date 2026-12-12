@@ -55,3 +55,24 @@ This document covers the threat model and implemented controls for Phase 3A stor
   - All ticket summaries pass through `redact_pii()` before storage in `pending_actions` and `tickets`.
   - `orders` stores zero emails, phone numbers, or street addresses.
   - Tool logs emit only tool name, argument key names, status, and duration — never PINs or personal text.
+
+## 7. Phase 4A Staff Authentication, Authorization & Audit
+
+- **Staff Accounts (`staff_users`)**:
+  - Roles: `agent` and `admin`. No default account or password is ever seeded.
+  - Accounts are provisioned exclusively via local CLI (`python -m app.tools.staff create`), reading passwords interactively via `getpass.getpass()` (never via CLI arguments).
+  - Passwords are salted (16-byte random salt) and hashed with production-strength `hashlib.scrypt` (`n=16384, r=8, p=1, dklen=32`) and compared using `hmac.compare_digest`.
+- **Opaque Staff Sessions (`staff_sessions`)**:
+  - Login issues a high-entropy opaque random token (`dmax_staff_<urlsafe_32_bytes>`) with an **8-hour** TTL.
+  - Only the SHA-256 hex digest (`token_hash`) is stored in `staff_sessions`.
+  - Tokens are sent via `Authorization: Bearer <token>` and are immediately invalidated on `POST /api/staff/logout` (`revoked_at`) or user disable (`is_active = False` + `revoked_at` on all active sessions).
+  - **Token Isolation**: Customer endpoints verify HMAC-signed `SESSION_SECRET` tokens against `sessions`; staff endpoints verify SHA-256-hashed opaque tokens against `staff_sessions`. Neither token type is accepted on the other's endpoints (`401`).
+- **Brute-Force Protection & Enumeration Prevention**:
+  - `POST /api/staff/login` executes a dummy `scrypt` verification for nonexistent or disabled accounts, adds failure jitter (`50–150 ms`), and always returns a generic `"Invalid credentials."` (`401`).
+  - Rate limits / temporary lockouts: **5 failed attempts per 15 minutes per account** and **10 failed attempts per 15 minutes per IP** (`429` + `Retry-After: 900`).
+- **Deny-by-Default RBAC & Audit (`staff_audit_log`)**:
+  - Every staff endpoint (except `/api/staff/login`) enforces server-side role checks via `require_staff_role(...)` (`agent` and `admin` for `/me`, `/logout`, `/tickets`, `/tickets/{id}`, `/tickets/{id}/status`; `admin` only for `/api/staff/audit`, returning `403` to `agent`).
+  - `staff_audit_log` records `login_success`, `login_failure`, `logout`, `ticket_view`, and `ticket_status_change` with hashed client IP (`hash_ip`). Passwords, tokens, PINs, and ticket/chat message text are never logged.
+- **Duplicate Ticket & Sanitizer Hardening**:
+  - `POST /api/actions/confirm` enforces at most one `open` ticket per `(order_id, category)`, returning the existing `ticket_id` when a duplicate is confirmed.
+  - `InternalMarkupSanitizer` drops unclosed or oversized (`> max_block_buffer`) internal blocks instead of emitting their contents.

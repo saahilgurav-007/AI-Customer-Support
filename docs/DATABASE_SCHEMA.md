@@ -35,3 +35,22 @@ SQLite database managed via SQLAlchemy 2 (`backend/app/models.py`) and Alembic m
   - `id` (PK), `session_id` (FK -> `sessions.id` CASCADE), `order_id`, `verified_at`, `expires_at` (indexed on `(session_id, order_id)`)
 - **`verification_attempts`**:
   - `id` (PK), `session_id`, `order_id`, `ip_hash` (HMAC-SHA256 of client IP), `success` (`Boolean`), `at`
+
+## Phase 4A Staff Auth & Audit Tables (0007)
+
+- **`staff_users`**:
+  - `id` (`String(64)`, PK, UUID)
+  - `username` (`String(64)`, UNIQUE, normalized lowercase)
+  - `role` (`String(16)`: `agent` | `admin`)
+  - `password_hash` (`String(128)`), `password_salt` (`String(64)`) — salted `hashlib.scrypt` (`n=16384, r=8, p=1, dklen=32`)
+  - `is_active` (`Boolean`), `created_at`, `disabled_at` (nullable)
+- **`staff_sessions`**:
+  - `id` (`String(64)`, PK, UUID), `staff_user_id` (FK -> `staff_users.id` CASCADE)
+  - `token_hash` (`String(64)`, UNIQUE, SHA-256 hex digest of opaque token)
+  - `created_at`, `expires_at` (8 hours), `revoked_at` (nullable)
+- **`staff_login_attempts`**:
+  - `id` (PK), `username` (`String(64)`), `ip_hash` (`String(64)`), `success` (`Boolean`), `at`
+- **`staff_audit_log`**:
+  - `id` (PK), `staff_user_id` (FK -> `staff_users.id` SET NULL, nullable), `username` (nullable)
+  - `event_type` (`login_success` | `login_failure` | `logout` | `ticket_view` | `ticket_status_change`)
+  - `target_type` (nullable), `target_id` (nullable), `detail_json` (nullable), `ip_hash` (`String(64)`), `created_at`

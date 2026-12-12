@@ -241,14 +241,52 @@ def confirm_action(request: Request, body: ActionTokenRequest):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported action.")
 
         payload = json.loads(pending.payload_json)
+        category = str(payload.get("category", "other"))
+        order_id = payload.get("order_id")
+        if order_id is not None:
+            existing_open = (
+                db.execute(
+                    select(Ticket)
+                    .where(
+                        Ticket.order_id == order_id,
+                        Ticket.category == category,
+                        Ticket.status == "open",
+                    )
+                    .order_by(Ticket.created_at.asc())
+                    .limit(1)
+                )
+                .scalar_one_or_none()
+            )
+            if existing_open is not None:
+                db.commit()
+                logger.info(
+                    "Duplicate open ticket prevented: existing_ticket_id=%s category=%s order_id=%s",
+                    existing_open.ticket_id,
+                    existing_open.category,
+                    existing_open.order_id,
+                )
+                return {
+                    "status": "duplicate",
+                    "ticket_id": existing_open.ticket_id,
+                    "existing_ticket_id": existing_open.ticket_id,
+                    "category": existing_open.category,
+                    "priority": existing_open.priority,
+                    "order_id": existing_open.order_id,
+                    "summary": existing_open.summary_redacted,
+                    "message": (
+                        f"An open {existing_open.category} ticket ({existing_open.ticket_id}) "
+                        f"already exists for order {existing_open.order_id}."
+                    ),
+                }
+
         summary_clean = redact_pii(str(payload.get("summary_redacted", ""))).strip()
         ticket = Ticket(
             ticket_id=_next_ticket_id(db),
             session_id=session_id,
-            category=str(payload.get("category", "other")),
+            category=category,
             priority=str(payload.get("priority", "normal")),
             summary_redacted=summary_clean,
-            order_id=payload.get("order_id"),
+            order_id=order_id,
             status="open",
             created_at=now,
         )

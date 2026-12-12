@@ -114,11 +114,14 @@ def run_migrations(db_url: str) -> None:
 @pytest.fixture(autouse=True)
 def _fast_test_pin_settings(monkeypatch):
     """Use cheaper test-only scrypt cost and zero jitter in pytest; production defaults stay unchanged."""
+    import app.routers.staff as staff_mod
     import app.routers.store as store_mod
     import app.security as sec_mod
 
     monkeypatch.setattr(sec_mod, "_SCRYPT_N", 256)
+    monkeypatch.setattr(sec_mod, "_STAFF_SCRYPT_N", 256)
     monkeypatch.setattr(store_mod, "VERIFY_FAILURE_JITTER_RANGE", (0.0, 0.0))
+    monkeypatch.setattr(staff_mod, "LOGIN_FAILURE_JITTER_RANGE", (0.0, 0.0))
 
 
 @pytest.fixture()

@@ -188,6 +188,46 @@ def verify_pin(pin: str, pin_hash_hex: str, pin_salt_hex: str) -> bool:
     return hmac.compare_digest(computed_hex, pin_hash_hex)
 
 
+# --- Staff Password Hashing & Opaque Session Tokens ---
+
+_STAFF_SCRYPT_N = 16384
+
+
+def hash_password(password: str, salt_hex: str | None = None) -> tuple[str, str]:
+    """Hash a staff password with production-strength stdlib scrypt; returns (hash_hex, salt_hex)."""
+    salt_bytes = bytes.fromhex(salt_hex) if salt_hex is not None else secrets.token_bytes(16)
+    dk = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt_bytes,
+        n=_STAFF_SCRYPT_N,
+        r=8,
+        p=1,
+        dklen=32,
+    )
+    return dk.hex(), salt_bytes.hex()
+
+
+def verify_password(password: str, password_hash_hex: str, password_salt_hex: str) -> bool:
+    """Constant-time verification of a staff password against stored scrypt hash and salt."""
+    if not password or not password_hash_hex or not password_salt_hex:
+        return False
+    try:
+        computed_hex, _ = hash_password(password, salt_hex=password_salt_hex)
+    except ValueError:
+        return False
+    return hmac.compare_digest(computed_hex, password_hash_hex)
+
+
+def generate_staff_token() -> str:
+    """Generate an opaque high-entropy random staff session token."""
+    return f"dmax_staff_{secrets.token_urlsafe(32)}"
+
+
+def hash_staff_token(token: str) -> str:
+    """Return SHA-256 hex digest of a staff session token for DB storage/lookup."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def hash_ip(ip_addr: str, secret: str) -> str:
     """One-way HMAC-SHA256 hash of client IP for verification attempt tracking without raw IP storage."""
     return hmac.new(secret.encode("utf-8"), (ip_addr or "unknown").encode("utf-8"), hashlib.sha256).hexdigest()
@@ -463,12 +503,9 @@ class InternalMarkupSanitizer:
                     self._in_block_tag = None
                     continue
                 if len(self._buffer) > self._max_block_buffer:
-                    # Safety cap on unclosed block: strip tags and emit text so stream cannot stall
-                    stripped = self._strip_inline_delimiters(self._buffer)
-                    self._buffer = ""
-                    self._in_block_tag = None
-                    if stripped:
-                        out_parts.append(stripped)
+                    # Drop oversized internal block content; retain only a tiny tail for split close-tag matching.
+                    tail_keep = len(self._in_block_tag) + 16
+                    self._buffer = self._buffer[-tail_keep:]
                 break
 
             m_open = _INTERNAL_BLOCK_OPEN_RE.search(self._buffer)
@@ -507,12 +544,16 @@ class InternalMarkupSanitizer:
         return emitted
 
     def flush(self) -> str:
-        """Flush any remaining buffered text at stream end, stripping any internal tags."""
+        """Flush any remaining buffered text at stream end, dropping unclosed internal blocks."""
         if not self._buffer:
+            self._in_block_tag = None
+            return ""
+        if self._in_block_tag is not None:
+            self._buffer = ""
+            self._in_block_tag = None
             return ""
         rem = self._strip_inline_delimiters(self._buffer)
         self._buffer = ""
-        self._in_block_tag = None
         if not self._has_emitted and rem:
             rem = rem.lstrip("\r\n")
             if rem:
