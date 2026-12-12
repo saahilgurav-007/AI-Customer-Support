@@ -1,5 +1,11 @@
 # Changelog
 
+## Phase 3B.4 — Overdue Reply Content & Ticket Confirmation Flow (2026-12-12)
+
+- **Overdue Tool Note & Delivery Follow-Up Attachment (`backend/app/store_tools.py`)**: Expanded `_OVERDUE_NOTE` so `get_order_status` instructs the model to answer the user's specific question directly, state the order's current status in plain words (and carrier/tracking or unshipped state), state the original estimated delivery window clearly labelled as past, offer a support ticket, avoid inventing/guessing a new delivery date, and avoid repeating a previous reply verbatim. Added `"is it here (yet)"` to `_DELIVERY_FOLLOWUP_RE` and `_PRIOR_TICKET_OFFER_RE` to `should_attach_tools()` so affirmative replies (`"yes"`, `"yes please"`) after a ticket offer attach `create_support_ticket` (which emits a `pending_action` confirm card without creating a `Ticket` before user confirmation).
+- **Prompt v9 (`backend/prompts/support_v9.md`, `backend/app/main.py`)**: Added `support_v9.md` (keeping `support_v8.md` intact) with explicit overdue reply content/variation guidance and strict instructions to call `create_support_ticket` on ticket acceptance without claiming a ticket was created or inventing a ticket number before confirmation.
+- **Tests (`backend/tests/test_phase3b4_overdue_and_ticket.py`)**: Added 9 tests covering `"is it here yet"` and `"yes"`/`"yes please"` tool attachment, updated `overdue_note` guidance, end-to-end `/api/chat` `pending_action` emission without pre-confirmation `Ticket` creation (followed by `/api/actions/confirm`), and `support_v9.md` loading.
+
 ## Phase 3B.3 — Internal Context Sanitization & Verified Delivery Follow-Ups (2026-12-12)
 
 - **Streaming Internal-Markup Sanitizer (`backend/app/security.py`, `backend/app/routers/chat.py`)**: Added `InternalMarkupSanitizer` and `strip_internal_markup()` to strip internal delimiters and blocks (`<retrieved_context>...</retrieved_context>`, `<source ...>...</source>`, `<user_message>...</user_message>`, `<contact_card>...</contact_card>`, `[untrusted_data]`, `[instruction_warning]`, and `NO_RELEVANT_DOCUMENTS`) from LLM stream deltas (including tags split across chunk boundaries), saved `Message.content`, and loaded conversation history, while preserving `[S#]` citations and ordinary `<` text.

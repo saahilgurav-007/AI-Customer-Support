@@ -39,12 +39,16 @@ _TOOL_INTENT_RE = re.compile(
 )
 _DELIVERY_FOLLOWUP_RE = re.compile(
     r"\b(?:arriv(?:e|ing|al)|deliver(?:y|ed)?|ship(?:ping|ped)?|dispatch(?:ed)?|"
-    r"where\s+is\s+(?:it|my)|where's\s+it|any\s+update|updates?|"
+    r"where\s+is\s+(?:it|my)|where's\s+it|is\s+it\s+here(?:\s+yet)?|any\s+update|updates?|"
     r"eta|overdue|delay(?:ed)?|late|carrier|package|parcel)\b",
     re.I,
 )
 _PRIOR_VERIFICATION_RE = re.compile(
     r"\b(?:verify|verification|order verification|6-digit pin)\b",
+    re.I,
+)
+_PRIOR_TICKET_OFFER_RE = re.compile(
+    r"\b(?:support\s+ticket|create\s+(?:a\s+)?ticket)\b",
     re.I,
 )
 _STOCK_STATUS_TEXT = {
@@ -57,8 +61,12 @@ _NON_OVERDUE_STATUSES: frozenset[str] = frozenset(
     {"delivered", "cancelled", "returned", "refunded"}
 )
 _OVERDUE_NOTE = (
-    "The estimated delivery window has passed. Do not present these dates as upcoming, "
-    "do not invent a new delivery date, and offer to create a support ticket."
+    "The original estimated delivery window (eta_start to eta_end) has passed. "
+    "In your reply: (1) directly answer the user's specific question, (2) state the order's current "
+    "status in plain words (and carrier/tracking if present, or note it has not shipped yet if "
+    "dispatched_at is null), (3) state the original estimated delivery window clearly labelled as past, "
+    "and (4) offer to create a support ticket. Do not invent or guess a new delivery date, do not "
+    "present the past dates as upcoming, and do not repeat a previous reply verbatim."
 )
 
 
@@ -134,7 +142,10 @@ def should_attach_tools(
         return True
     if has_verified_order and _DELIVERY_FOLLOWUP_RE.search(cleaned):
         return True
-    if prior_assistant_text and _PRIOR_VERIFICATION_RE.search(prior_assistant_text):
+    if prior_assistant_text and (
+        _PRIOR_VERIFICATION_RE.search(prior_assistant_text)
+        or _PRIOR_TICKET_OFFER_RE.search(prior_assistant_text)
+    ):
         return True
     return False
 
