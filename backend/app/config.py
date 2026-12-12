@@ -78,6 +78,12 @@ def get_database_url(env_file: Path | None = None) -> str:
     return resolve_database_url(values.get("DATABASE_URL", DEFAULT_DATABASE_URL))
 
 
+def get_session_secret(env_file: Path | None = None) -> str:
+    """Load SESSION_SECRET using the same config rules as Settings (without requiring API keys)."""
+    values = load_env_values(env_file)
+    return _clean_env_str(values.get("SESSION_SECRET", ""))
+
+
 def load_gemini_api_key(env_file: Path | None = None) -> str:
     """Load and validate GEMINI_API_KEY using the same config rules as Settings."""
     values = load_env_values(env_file)

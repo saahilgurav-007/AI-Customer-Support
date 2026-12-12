@@ -84,3 +84,11 @@ Staff tokens are opaque random tokens (`dmax_staff_...`) stored as SHA-256 hashe
 - **Auth**: Staff Bearer token (`admin` only; `agent` receives `403 Forbidden`)
 - **Query**: `event_type` (optional), `limit` (1–200, default 50), `offset` (>= 0, default 0)
 - **Response**: `200`: `{ "entries": [...], "total": int }`
+
+### Staff CLI (`python -m app.tools.staff`, run from `backend/`)
+- `create --username <name> --role <agent|admin>`: Create a staff user (prompts interactively via `getpass` with confirmation).
+- `list`: List staff users, roles, active/disabled state, and creation timestamps.
+- `disable --username <name>`: Disable a staff user and revoke active sessions.
+- `enable --username <name>`: Re-enable a disabled staff user.
+- `reset-password --username <name>`: Reset a staff user's password (prompts interactively via `getpass` with confirmation) and revoke all active sessions.
+- `unlock --username <name>`: Clear failed login attempts (`staff_login_attempts`) for `<name>` and local IP addresses (`127.0.0.1`, `::1`, `localhost`, `testclient`).

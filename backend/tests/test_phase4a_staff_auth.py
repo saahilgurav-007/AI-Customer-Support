@@ -560,3 +560,54 @@ def test_migration_on_copy_of_existing_database(tmp_path: Path):
         assert after_orders == before_orders
         assert after_products == before_products
         assert {"staff_users", "staff_sessions", "staff_login_attempts", "staff_audit_log"}.issubset(tables)
+
+
+def test_staff_cli_reset_password_and_session_revocation(make_client, monkeypatch):
+    client, app, cfg = make_client()
+    monkeypatch.setenv("DATABASE_URL", cfg.DATABASE_URL)
+    _create_staff_user(app, username="reset_agent", password="OldPassword123!", role="agent")
+
+    login1 = client.post("/api/staff/login", json={"username": "reset_agent", "password": "OldPassword123!"})
+    assert login1.status_code == 200
+    old_token = login1.json()["token"]
+    assert client.get("/api/staff/me", headers={"Authorization": f"Bearer {old_token}"}).status_code == 200
+
+    # Mismatched confirmation must fail without changing password or revoking session
+    mismatch_prompts = iter(["NewPassword456!", "DifferentPass!"])
+    monkeypatch.setattr(staff_cli.getpass, "getpass", lambda _prompt="": next(mismatch_prompts))
+    assert staff_cli.main(["reset-password", "--username", "reset_agent"]) == 1
+    assert client.get("/api/staff/me", headers={"Authorization": f"Bearer {old_token}"}).status_code == 200
+
+    # Matching confirmation updates password and revokes active sessions
+    ok_prompts = iter(["NewPassword456!", "NewPassword456!"])
+    monkeypatch.setattr(staff_cli.getpass, "getpass", lambda _prompt="": next(ok_prompts))
+    assert staff_cli.main(["reset-password", "--username", "reset_agent"]) == 0
+
+    assert client.get("/api/staff/me", headers={"Authorization": f"Bearer {old_token}"}).status_code == 401
+    assert client.post("/api/staff/login", json={"username": "reset_agent", "password": "OldPassword123!"}).status_code == 401
+    login2 = client.post("/api/staff/login", json={"username": "reset_agent", "password": "NewPassword456!"})
+    assert login2.status_code == 200
+
+
+def test_staff_cli_unlock_clears_user_and_local_ip_lockout(make_client, monkeypatch):
+    client, app, cfg = make_client()
+    monkeypatch.setenv("DATABASE_URL", cfg.DATABASE_URL)
+    monkeypatch.setenv("SESSION_SECRET", cfg.SESSION_SECRET)
+    _create_staff_user(app, username="unlock_agent", password="ValidPassword123!", role="agent")
+
+    # 5 failed attempts lock the account; 5 more from local testclient IP lock the IP
+    for _ in range(5):
+        assert client.post("/api/staff/login", json={"username": "unlock_agent", "password": "WrongPassword!"}).status_code == 401
+    assert client.post("/api/staff/login", json={"username": "unlock_agent", "password": "ValidPassword123!"}).status_code == 429
+
+    for idx in range(5):
+        client.post("/api/staff/login", json={"username": f"typo_user_{idx}", "password": "WrongPassword!"})
+    assert client.post("/api/staff/login", json={"username": "other_probe", "password": "WrongPassword!"}).status_code == 429
+
+    # Unknown user returns 1
+    assert staff_cli.main(["unlock", "--username", "no_such_staff"]) == 1
+
+    # Unlocking clears both user and local IP failed attempts
+    assert staff_cli.main(["unlock", "--username", "unlock_agent"]) == 0
+    login_ok = client.post("/api/staff/login", json={"username": "unlock_agent", "password": "ValidPassword123!"})
+    assert login_ok.status_code == 200

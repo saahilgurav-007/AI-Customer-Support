@@ -1,5 +1,11 @@
 # Changelog
 
+## Phase 4A.2 — Staff Login Investigation & CLI Recovery Commands (2026-12-12)
+
+- **Investigation Outcome**: Verified that `app.tools.staff` and the FastAPI server resolve the exact same SQLite database (`backend/data/dmax_support.db`), `agent1` and `admin1` are active with well-formed `scrypt$n=16384,r=8,p=5` hashes, and all 6 recorded `staff_login_attempts` / `staff_audit_log` failures had `reason="invalid_credentials"` (3 of which were for `'admin'` rather than `'admin1'`). End-to-end reproduction with a temporary CLI-created account succeeded over HTTP (`200`), confirming no code bug.
+- **Staff CLI Recovery Commands (`backend/app/tools/staff.py`, `backend/app/config.py`)**: Added `get_session_secret()` (without requiring API keys), `python -m app.tools.staff reset-password --username <name>` (interactive `getpass` with confirmation; revokes all active `staff_sessions`), and `python -m app.tools.staff unlock --username <name>` (clears failed `staff_login_attempts` for that user and local IP hashes).
+- **Tests & Docs (`backend/tests/test_phase4a_staff_auth.py`, `docs/API_DOCUMENTATION.md`)**: Added tests for `reset-password` (mismatch rejection, password update, active session revocation) and `unlock` (clearing both per-account and local IP lockouts).
+
 ## Phase 4A.1 — Staff Auth Review Gaps & Hardening (2026-12-12)
 
 - **Self-Describing Production `scrypt` Parameters (`backend/app/security.py`)**: Raised staff password hashing to `n=16384, r=8, p=5, dklen=32` (~581.8 ms on this host) and stored parameters in each hash (`scrypt$n=...,r=...,p=...$<hex>`).

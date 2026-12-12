@@ -1,4 +1,4 @@
-"""Local CLI for managing staff users: python -m app.tools.staff [create|list|disable|enable]."""
+"""Local CLI for managing staff users: python -m app.tools.staff [create|list|disable|enable|reset-password|unlock]."""
 
 from __future__ import annotations
 
@@ -8,15 +8,24 @@ import sys
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, or_, select, update
 
-from app.config import get_database_url
+from app.config import get_database_url, get_session_secret
 from app.db import create_db_engine, create_session_factory, ensure_database_migrated
 from app.logging_config import setup_logging
-from app.models import StaffSession, StaffUser
-from app.security import hash_password
+from app.models import StaffLoginAttempt, StaffSession, StaffUser
+from app.security import hash_ip, hash_password
 
 MIN_PASSWORD_LENGTH = 8
+_LOCAL_IPS = ("127.0.0.1", "::1", "localhost", "testclient")
+
+
+def _revoke_user_sessions(db, user_id: str, now: datetime) -> None:
+    db.execute(
+        update(StaffSession)
+        .where(StaffSession.staff_user_id == user_id, StaffSession.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
 
 
 def _prompt_password() -> str:
@@ -44,6 +53,18 @@ def main(argv: list[str] | None = None) -> int:
 
     p_enable = sub.add_parser("enable", help="Re-enable a disabled staff user.")
     p_enable.add_argument("--username", required=True, help="Staff username to enable.")
+
+    p_reset = sub.add_parser(
+        "reset-password",
+        help="Reset a staff user's password (prompts with confirmation) and revoke active sessions.",
+    )
+    p_reset.add_argument("--username", required=True, help="Staff username to reset password for.")
+
+    p_unlock = sub.add_parser(
+        "unlock",
+        help="Clear failed login attempts for a staff user and local IP.",
+    )
+    p_unlock.add_argument("--username", required=True, help="Staff username to unlock.")
 
     args = parser.parse_args(argv)
     setup_logging()
@@ -110,11 +131,7 @@ def main(argv: list[str] | None = None) -> int:
                 now = datetime.now(timezone.utc)
                 user.is_active = False
                 user.disabled_at = now
-                db.execute(
-                    update(StaffSession)
-                    .where(StaffSession.staff_user_id == user.id, StaffSession.revoked_at.is_(None))
-                    .values(revoked_at=now)
-                )
+                _revoke_user_sessions(db, user.id, now)
                 db.commit()
                 print(f"Disabled staff user '{user.username}' and revoked active sessions.")
                 return 0
@@ -131,6 +148,52 @@ def main(argv: list[str] | None = None) -> int:
                 user.disabled_at = None
                 db.commit()
                 print(f"Enabled staff user '{user.username}'.")
+                return 0
+
+            if args.cmd == "reset-password":
+                username = args.username.strip().lower()
+                user = db.execute(
+                    select(StaffUser).where(StaffUser.username == username)
+                ).scalar_one_or_none()
+                if user is None:
+                    print(f"Staff user not found: {username}", file=sys.stderr)
+                    return 1
+                try:
+                    password = _prompt_password()
+                except ValueError as exc:
+                    print(str(exc), file=sys.stderr)
+                    return 1
+                pw_hash, pw_salt = hash_password(password)
+                now = datetime.now(timezone.utc)
+                user.password_hash = pw_hash
+                user.password_salt = pw_salt
+                _revoke_user_sessions(db, user.id, now)
+                db.commit()
+                print(f"Reset password for staff user '{user.username}' and revoked active sessions.")
+                return 0
+
+            if args.cmd == "unlock":
+                username = args.username.strip().lower()
+                user = db.execute(
+                    select(StaffUser).where(StaffUser.username == username)
+                ).scalar_one_or_none()
+                if user is None:
+                    print(f"Staff user not found: {username}", file=sys.stderr)
+                    return 1
+                session_secret = get_session_secret()
+                condition = StaffLoginAttempt.username == username
+                if session_secret:
+                    local_hashes = [hash_ip(ip, session_secret) for ip in _LOCAL_IPS]
+                    condition = or_(condition, StaffLoginAttempt.ip_hash.in_(local_hashes))
+                result = db.execute(
+                    delete(StaffLoginAttempt).where(
+                        StaffLoginAttempt.success.is_(False),
+                        condition,
+                    )
+                )
+                db.commit()
+                cleared = result.rowcount or 0
+                print(f"Unlocked staff user '{user.username}' (cleared {cleared} failed login attempt(s)).")
                 return 0
     finally:
         engine.dispose()
