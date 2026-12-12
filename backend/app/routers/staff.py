@@ -8,7 +8,9 @@ import json
 import logging
 import random
 import re
+import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -74,6 +76,25 @@ class DocumentUploadRequest(BaseModel):
 MAX_UPLOAD_CONTENT_BYTES = 100 * 1024
 MAX_UPLOAD_TITLE_LEN = 200
 _CITATION_LOOKALIKE_RE = re.compile(r"\[\s*S\d+", re.IGNORECASE)
+_DOC_OP_GUARD = threading.Lock()
+_DOC_IN_FLIGHT: set[str] = set()
+
+
+@contextmanager
+def _acquire_doc_op(doc_id: str):
+    """Non-blocking per-document in-process lock shared by approve/reject/revoke."""
+    with _DOC_OP_GUARD:
+        if doc_id in _DOC_IN_FLIGHT:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Document operation already in progress.",
+            )
+        _DOC_IN_FLIGHT.add(doc_id)
+    try:
+        yield
+    finally:
+        with _DOC_OP_GUARD:
+            _DOC_IN_FLIGHT.discard(doc_id)
 
 
 def _lockout_response(detail: str, retry_after: int) -> JSONResponse:
@@ -651,11 +672,17 @@ def staff_approve_document(
     doc_id: str,
     principal: StaffPrincipal = Depends(require_staff_role("admin")),
 ):
+    norm_id = doc_id.strip()
+
+    with _acquire_doc_op(norm_id):
+        return _approve_document_impl(request, norm_id, principal)
+
+
+def _approve_document_impl(request: Request, norm_id: str, principal: StaffPrincipal):
     settings = request.app.state.settings
     session_factory = request.app.state.session_factory
     client_ip = request.client.host if request.client else "unknown"
     ip_hashed = hash_ip(client_ip, settings.SESSION_SECRET)
-    norm_id = doc_id.strip()
 
     rag_pipeline = getattr(request.app.state, "rag_pipeline", None)
     embedder = rag_pipeline.embedder if rag_pipeline is not None else None
@@ -748,12 +775,13 @@ def staff_approve_document(
         )
         if res.rowcount != 1:
             db.rollback()
-            try:
-                vector_store.delete_by_doc_id(norm_id)
-            except Exception:
-                pass
             current = db.get(UploadedDocument, norm_id)
             curr_status = current.status if current is not None else "unknown"
+            if curr_status != "approved":
+                try:
+                    vector_store.delete_by_doc_id(norm_id)
+                except Exception:
+                    pass
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot approve document with status '{curr_status}'.",
@@ -788,43 +816,44 @@ def staff_reject_document(
     now = datetime.now(timezone.utc)
     norm_id = doc_id.strip()
 
-    with session_factory() as db:
-        doc = db.get(UploadedDocument, norm_id)
-        if doc is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
-        res = db.execute(
-            update(UploadedDocument)
-            .where(UploadedDocument.id == norm_id, UploadedDocument.status == "pending")
-            .values(
-                status="rejected",
-                reviewed_by=principal.user_id,
-                reviewed_by_username=principal.username,
-                reviewed_at=now,
+    with _acquire_doc_op(norm_id):
+        with session_factory() as db:
+            doc = db.get(UploadedDocument, norm_id)
+            if doc is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+            res = db.execute(
+                update(UploadedDocument)
+                .where(UploadedDocument.id == norm_id, UploadedDocument.status == "pending")
+                .values(
+                    status="rejected",
+                    reviewed_by=principal.user_id,
+                    reviewed_by_username=principal.username,
+                    reviewed_at=now,
+                )
             )
-        )
-        if res.rowcount != 1:
-            db.rollback()
-            current = db.get(UploadedDocument, norm_id)
-            curr_status = current.status if current is not None else doc.status
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot reject document with status '{curr_status}'.",
+            if res.rowcount != 1:
+                db.rollback()
+                current = db.get(UploadedDocument, norm_id)
+                curr_status = current.status if current is not None else doc.status
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot reject document with status '{curr_status}'.",
+                )
+            _record_audit(
+                db,
+                staff_user_id=principal.user_id,
+                username=principal.username,
+                event_type="doc_reject",
+                ip_hash=ip_hashed,
+                target_type="uploaded_document",
+                target_id=norm_id,
+                detail={"title": doc.title},
+                now=now,
             )
-        _record_audit(
-            db,
-            staff_user_id=principal.user_id,
-            username=principal.username,
-            event_type="doc_reject",
-            ip_hash=ip_hashed,
-            target_type="uploaded_document",
-            target_id=norm_id,
-            detail={"title": doc.title},
-            now=now,
-        )
-        db.commit()
-        updated_doc = db.get(UploadedDocument, norm_id)
-        assert updated_doc is not None
-        return _serialize_uploaded_doc(updated_doc, include_content=False)
+            db.commit()
+            updated_doc = db.get(UploadedDocument, norm_id)
+            assert updated_doc is not None
+            return _serialize_uploaded_doc(updated_doc, include_content=False)
 
 
 @router.post("/documents/{doc_id}/revoke")
@@ -843,53 +872,54 @@ def staff_revoke_document(
     rag_pipeline = getattr(request.app.state, "rag_pipeline", None)
     vector_store = rag_pipeline.vector_store if rag_pipeline is not None else None
 
-    with session_factory() as db:
-        doc = db.get(UploadedDocument, norm_id)
-        if doc is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
-        res = db.execute(
-            update(UploadedDocument)
-            .where(UploadedDocument.id == norm_id, UploadedDocument.status == "approved")
-            .values(
-                status="revoked",
-                revoked_by=principal.user_id,
-                revoked_by_username=principal.username,
-                revoked_at=now,
-                chunk_count=0,
+    with _acquire_doc_op(norm_id):
+        with session_factory() as db:
+            doc = db.get(UploadedDocument, norm_id)
+            if doc is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+            res = db.execute(
+                update(UploadedDocument)
+                .where(UploadedDocument.id == norm_id, UploadedDocument.status == "approved")
+                .values(
+                    status="revoked",
+                    revoked_by=principal.user_id,
+                    revoked_by_username=principal.username,
+                    revoked_at=now,
+                    chunk_count=0,
+                )
             )
-        )
-        if res.rowcount != 1:
-            db.rollback()
-            current = db.get(UploadedDocument, norm_id)
-            curr_status = current.status if current is not None else doc.status
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot revoke document with status '{curr_status}'.",
+            if res.rowcount != 1:
+                db.rollback()
+                current = db.get(UploadedDocument, norm_id)
+                curr_status = current.status if current is not None else doc.status
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot revoke document with status '{curr_status}'.",
+                )
+            _record_audit(
+                db,
+                staff_user_id=principal.user_id,
+                username=principal.username,
+                event_type="doc_revoke",
+                ip_hash=ip_hashed,
+                target_type="uploaded_document",
+                target_id=norm_id,
+                detail={"title": doc.title},
+                now=now,
             )
-        _record_audit(
-            db,
-            staff_user_id=principal.user_id,
-            username=principal.username,
-            event_type="doc_revoke",
-            ip_hash=ip_hashed,
-            target_type="uploaded_document",
-            target_id=norm_id,
-            detail={"title": doc.title},
-            now=now,
-        )
-        db.commit()
-        updated_doc = db.get(UploadedDocument, norm_id)
-        assert updated_doc is not None
-        serialized = _serialize_uploaded_doc(updated_doc, include_content=False)
+            db.commit()
+            updated_doc = db.get(UploadedDocument, norm_id)
+            assert updated_doc is not None
+            serialized = _serialize_uploaded_doc(updated_doc, include_content=False)
 
-    if vector_store is not None:
-        try:
-            vector_store.delete_by_doc_id(norm_id)
-        except Exception as exc:
-            logger.warning(
-                "Failed to delete vectors for revoked doc_id=%s: %s",
-                norm_id,
-                sanitize_error_text(str(exc)),
-            )
+        if vector_store is not None:
+            try:
+                vector_store.delete_by_doc_id(norm_id)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to delete vectors for revoked doc_id=%s: %s",
+                    norm_id,
+                    sanitize_error_text(str(exc)),
+                )
 
-    return serialized
+        return serialized
