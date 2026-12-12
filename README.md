@@ -120,6 +120,16 @@ Optional frontend env vars (`frontend\.env.local`):
    - **Handoff & ticket confirmation**: Click the `"Talk to a person"` chip (or ask `"I was charged twice for my order"` / safety triggers) -> displays empathetic lead-in and confirmation card (`Confirm` / `Cancel`) -> confirming displays the created `DMX-T-XXXXXX` ticket ID.
    - **Admin ticket inspection**: `cd backend; .\.venv\Scripts\python.exe -m app.tools.tickets list`.
 
+### Staff Portal (`/staff`)
+
+1. Create a staff account from `backend\` (interactive password prompt):
+   ```powershell
+   cd backend; .\.venv\Scripts\python.exe -m app.tools.staff create --username agent1 --role agent; cd ..
+   ```
+   (Use `--role admin` for an administrator account that can also view the Audit Log.)
+2. Start the backend (`uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3`) and frontend (`cd frontend; npm.cmd run dev`).
+3. Open [http://localhost:3000/staff](http://localhost:3000/staff) and sign in to filter tickets, inspect details, update ticket statuses, and (for admins) review the staff audit log.
+
 ---
 
 ## Testing
@@ -146,6 +156,6 @@ cd frontend
 npm.cmd run lint
 npm.cmd run typecheck
 npm.cmd run check-contrast
-node --test scripts/chat-ui.test.mjs
+node --test scripts/chat-ui.test.mjs scripts/staff-ui.test.mjs
 npm.cmd run build
 ```

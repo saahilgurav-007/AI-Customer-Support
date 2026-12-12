@@ -1,5 +1,12 @@
 # Changelog
 
+## Phase 4B — Staff Login & Ticket Management UI (2026-12-13)
+
+- **Staff Portal (`/staff`, `frontend/src/app/staff/page.tsx`, `frontend/src/components/StaffApp.tsx`)**: Added staff login, session restoration via `GET /api/staff/me`, ticket list with status filter (`open`, `in_progress`, `resolved`, `closed`) and pagination, plain-text ticket detail view (`GET /api/staff/tickets/{id}`), status update (`PATCH /api/staff/tickets/{id}/status`), and logout (`POST /api/staff/logout`).
+- **Admin-Only Audit Log**: Added `Audit Log` tab (`GET /api/staff/audit`) visible to `admin` users with `event_type` filtering and pagination; hidden from `agent` users while keeping the backend as authority (`403` handled cleanly).
+- **Token Isolation & Error Handling (`frontend/src/lib/staffUi.ts`, `frontend/src/lib/staffApi.ts`)**: Stored staff bearer tokens strictly in memory + `sessionStorage` (`dmax_staff_token`), isolated from customer tokens and never written to `localStorage`, URLs, or console logs. Handled `401` (clears token and returns to login), `403`, `429` with `Retry-After` wait time, network errors, loading states, and empty states. Responsive at `360px`, dark-mode compatible, and keyboard-accessible.
+- **Tests & Docs (`frontend/scripts/staff-ui.test.mjs`, `docs/SECURITY.md`, `README.md`)**: Added unit and static-invariant tests for staff error mapping, token isolation, and plain-text rendering (`13/13` frontend tests passing; customer chat `/` First Load JS unchanged at `111 kB`).
+
 ## Phase 4A.2 — Staff Login Investigation & CLI Recovery Commands (2026-12-12)
 
 - **Investigation Outcome**: Verified that `app.tools.staff` and the FastAPI server resolve the exact same SQLite database (`backend/data/dmax_support.db`), `agent1` and `admin1` are active with well-formed `scrypt$n=16384,r=8,p=5` hashes, and all 6 recorded `staff_login_attempts` / `staff_audit_log` failures had `reason="invalid_credentials"` (3 of which were for `'admin'` rather than `'admin1'`). End-to-end reproduction with a temporary CLI-created account succeeded over HTTP (`200`), confirming no code bug.

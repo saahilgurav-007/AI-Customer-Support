@@ -68,3 +68,50 @@ export interface PendingActionState {
   ticketId: string | null;
   feedbackMessage: string | null;
 }
+
+export type StaffRole = "agent" | "admin";
+
+export type TicketStatus = "open" | "in_progress" | "resolved" | "closed";
+
+export interface StaffUser {
+  id: string;
+  username: string;
+  role: StaffRole;
+}
+
+export interface StaffLoginResponse {
+  token: string;
+  expires_at: string;
+  user: StaffUser;
+}
+
+export interface StaffTicket {
+  ticket_id: string;
+  category: string;
+  priority: string;
+  summary_redacted: string;
+  order_id: string | null;
+  status: TicketStatus;
+  created_at: string;
+}
+
+export interface StaffTicketListResponse {
+  tickets: StaffTicket[];
+  total: number;
+}
+
+export interface StaffAuditEntry {
+  id: number;
+  staff_user_id: string | null;
+  username: string | null;
+  event_type: string;
+  target_type: string | null;
+  target_id: string | null;
+  detail: Record<string, string> | null;
+  created_at: string;
+}
+
+export interface StaffAuditListResponse {
+  entries: StaffAuditEntry[];
+  total: number;
+}

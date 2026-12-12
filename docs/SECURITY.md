@@ -77,3 +77,13 @@ This document covers the threat model and implemented controls for Phase 3A stor
   - `create_pending_ticket_action` and `POST /api/actions/confirm` require an active `OrderVerification` for the current session whenever `order_id` is supplied, preventing an unverified session from linking or probing another session's ticket (`403 Forbidden`).
   - `POST /api/actions/confirm` enforces at most one active (non-`closed`, non-`resolved`) ticket per `(order_id, category)`, returning the existing `ticket_id` when a duplicate is confirmed.
   - `InternalMarkupSanitizer` drops unclosed or oversized (`> max_block_buffer`) internal blocks instead of emitting their contents.
+
+## 8. Phase 4B Staff Portal Token Storage & Rendering Trade-Offs
+
+- **Token Storage (`sessionStorage` + In-Memory)**:
+  - The `/staff` frontend stores the opaque staff bearer token in React/module memory and `sessionStorage` (`dmax_staff_token`), never in `localStorage`, URLs, or console logs, and strictly isolated from the customer session token.
+  - **Trade-off**: `sessionStorage` scopes the token to a single browser tab and clears automatically when the tab closes (avoiding cross-tab/long-lived persistence of `localStorage`), while still allowing page reloads within that tab. Like `localStorage`, `sessionStorage` remains readable by same-origin JavaScript if an XSS vulnerability were ever introduced; production deployments should pair this with a strict Content Security Policy (CSP) or migrate to `HttpOnly; SameSite=Strict` cookies with CSRF protection.
+- **Plain-Text Ticket & Audit Rendering**:
+  - All ticket summaries (`summary_redacted`), IDs, categories, and audit log fields on `/staff` are rendered strictly as React plain-text nodes (no `dangerouslySetInnerHTML` or `innerHTML`), preventing stored XSS from customer-submitted ticket content.
+- **Server-Side Authority**:
+  - Hiding the Audit Log tab for `agent` users in the UI is purely presentational; `GET /api/staff/audit` enforces `admin`-only access on the server (`403 Forbidden` for `agent`).
