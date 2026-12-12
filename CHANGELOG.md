@@ -1,5 +1,10 @@
 # Changelog
 
+## Phase 3B.2 — Overdue Order Detection (2026-12-12)
+
+- **Code-Computed Overdue Flag (`backend/app/store_tools.py`)**: Added `_ist_tz()` (`ZoneInfo("Asia/Kolkata")` with UTC+05:30 fallback when `tzdata` is absent) and `_is_order_overdue()` in `run_get_order_status` so `overdue` is `True` only when `eta_end` is present, its `Asia/Kolkata` calendar date is strictly before today's `Asia/Kolkata` date, and `status` is not a finished status (`delivered`, `cancelled`, `returned`, `refunded`). When overdue, the `order` payload includes `"overdue": True` and `"overdue_note"` instructing the model not to present the dates as upcoming, not to invent a new date, and to offer a support ticket. Missing `eta_end` safely returns `"overdue": False`.
+- **Fixed-Date Unit Tests (`backend/tests/test_order_overdue.py`)**: Added 13 fixed-date unit tests covering active overdue statuses (`confirmed`, `processing`, `dispatched`, `in_transit`, `out_for_delivery`), due-today, future ETA, finished statuses (`delivered`, `cancelled`, `returned`, `refunded`), missing `eta_end`, and UTC/IST midnight boundaries (`118 passed, 1 skipped`).
+
 ## Phase 3B.1 — Verification Session Refresh & Error Handling Fix (2026-12-12)
 
 - **Reset Stale `conversationId` on Session Refresh (`frontend/src/components/ChatApp.tsx`, `frontend/src/lib/chatUi.ts`)**: Cleared `conversationId` in `initSession()` and passed `null` on `SessionExpiredError` chat retries so re-submitting valid order verification credentials after an expired session does not send an old session's `conversation_id` (`404 Conversation not found`). Also handled failed session refresh inside `handleVerifySubmit` (`FRIENDLY_CONNECTION_ERROR` instead of falsely claiming the session refreshed) and guarded `sendMessage` `finally` cleanup with `abortRef.current === controller`.

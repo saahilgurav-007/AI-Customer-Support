@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import func, select
@@ -46,6 +47,13 @@ _STOCK_STATUS_TEXT = {
     "out_of_stock": "Out of stock",
     "backordered": "Backordered",
 }
+_NON_OVERDUE_STATUSES: frozenset[str] = frozenset(
+    {"delivered", "cancelled", "returned", "refunded"}
+)
+_OVERDUE_NOTE = (
+    "The estimated delivery window has passed. Do not present these dates as upcoming, "
+    "do not invent a new delivery date, and offer to create a support ticket."
+)
 
 
 class CheckStockArgs(BaseModel):
@@ -258,6 +266,25 @@ def _as_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
+def _ist_tz():
+    try:
+        return ZoneInfo("Asia/Kolkata")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=5, minutes=30))
+
+
+def _is_order_overdue(status: str, eta_end: datetime | None, cur_now: datetime) -> bool:
+    """Return True iff eta_end's Asia/Kolkata date is strictly before today's and status is not finished."""
+    if eta_end is None:
+        return False
+    if status.strip().lower() in _NON_OVERDUE_STATUSES:
+        return False
+    ist = _ist_tz()
+    eta_end_date = _as_utc(eta_end).astimezone(ist).date()
+    today_date = _as_utc(cur_now).astimezone(ist).date()
+    return eta_end_date < today_date
+
+
 def run_get_order_status(
     db: Session,
     *,
@@ -303,29 +330,34 @@ def run_get_order_status(
         .scalars()
         .all()
     )
+    overdue = _is_order_overdue(order.status, order.eta_end, cur_now)
+    order_payload: dict[str, Any] = {
+        "order_id": order.order_id,
+        "status": order.status,
+        "placed_at": _as_utc(order.placed_at).isoformat(),
+        "dispatched_at": _as_utc(order.dispatched_at).isoformat() if order.dispatched_at else None,
+        "carrier": order.carrier,
+        "tracking_number": order.tracking_number,
+        "eta_start": _as_utc(order.eta_start).isoformat() if order.eta_start else None,
+        "eta_end": _as_utc(order.eta_end).isoformat() if order.eta_end else None,
+        "overdue": overdue,
+        "total": f"${order.total_cents / 100:,.2f}",
+        "items": [
+            {
+                "sku": it.sku,
+                "name": it.product_name,
+                "qty": it.qty,
+                "unit_price": f"${it.unit_price_cents / 100:,.2f}",
+            }
+            for it in items
+        ],
+    }
+    if overdue:
+        order_payload["overdue_note"] = _OVERDUE_NOTE
     return (
         {
             "verification_required": False,
-            "order": {
-                "order_id": order.order_id,
-                "status": order.status,
-                "placed_at": _as_utc(order.placed_at).isoformat(),
-                "dispatched_at": _as_utc(order.dispatched_at).isoformat() if order.dispatched_at else None,
-                "carrier": order.carrier,
-                "tracking_number": order.tracking_number,
-                "eta_start": _as_utc(order.eta_start).isoformat() if order.eta_start else None,
-                "eta_end": _as_utc(order.eta_end).isoformat() if order.eta_end else None,
-                "total": f"${order.total_cents / 100:,.2f}",
-                "items": [
-                    {
-                        "sku": it.sku,
-                        "name": it.product_name,
-                        "qty": it.qty,
-                        "unit_price": f"${it.unit_price_cents / 100:,.2f}",
-                    }
-                    for it in items
-                ],
-            },
+            "order": order_payload,
         },
         [],
     )
