@@ -59,23 +59,27 @@ def _escape_attr(text: str) -> str:
 
 
 def format_retrieved_context(hits: list[SearchHit]) -> tuple[str, list[SourceRef]]:
-    """Format retrieved chunks into <retrieved_context> XML-like blocks and SourceRef list."""
+    """Format retrieved chunks into <retrieved_context> XML-like blocks and deduplicated SourceRef list."""
+    grouped: dict[tuple[str, str, str], list[str]] = {}
+    for hit in hits:
+        key = (hit.doc_id, hit.title, hit.section)
+        grouped.setdefault(key, []).append(escape_context_text(hit.text))
+
     sources: list[SourceRef] = []
     blocks: list[str] = ["<retrieved_context>"]
-    for idx, hit in enumerate(hits, start=1):
+    for idx, ((doc_id, title, section), bodies) in enumerate(grouped.items(), start=1):
         sources.append(
             SourceRef(
                 n=idx,
-                doc_id=hit.doc_id,
-                title=hit.title,
-                section=hit.section,
+                doc_id=doc_id,
+                title=title,
+                section=section,
             )
         )
-        safe_title = _escape_attr(hit.title)
-        safe_section = _escape_attr(hit.section)
-        safe_body = escape_context_text(hit.text)
+        safe_title = _escape_attr(title)
+        safe_section = _escape_attr(section)
         blocks.append(f'<source id="S{idx}" title="{safe_title}" section="{safe_section}">')
-        blocks.append(safe_body)
+        blocks.append("\n\n".join(bodies))
         blocks.append("</source>")
     blocks.append("</retrieved_context>")
     return "\n".join(blocks), sources

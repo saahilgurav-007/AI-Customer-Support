@@ -274,9 +274,9 @@ def test_sources_sse_event_order_content_and_usage_stats(tmp_path, monkeypatch, 
     assert chat_resp.status_code == 200
     events = _parse_sse(chat_resp.text)
     event_names = [e[0] for e in events]
-    assert event_names == ["meta", "sources", "delta", "done"]
+    assert event_names == ["meta", "delta", "sources", "done"]
 
-    sources_payload = events[1][1]["sources"]
+    sources_payload = events[2][1]["sources"]
     assert sources_payload == [
         {
             "n": 1,

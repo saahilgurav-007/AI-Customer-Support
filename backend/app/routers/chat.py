@@ -28,13 +28,24 @@ from app.llm.base import (
     UsageInfo,
 )
 from app.logging_config import request_id_var
-from app.models import Conversation, Message, OrderVerification, SessionRecord, UsageLog
+from app.models import (
+    Conversation,
+    Message,
+    OrderVerification,
+    PendingAction,
+    SessionRecord,
+    Ticket,
+    UsageLog,
+)
 from app.outcomes import classify_outcome
 from app.rag.pipeline import PipelineResult, RagPipeline, validate_citations
 from app.security import (
+    SAFE_FALSE_TICKET_MESSAGE,
     InternalMarkupSanitizer,
     OutputGuard,
+    TicketClaimGuard,
     detect_injection,
+    extract_ticket_ids,
     redact_pii,
     sanitize_error_text,
     strip_internal_markup,
@@ -93,6 +104,56 @@ def _rate_limit_response(detail: str, retry_after: int) -> JSONResponse:
         content={"detail": detail, "retry_after": retry_after},
         headers={"Retry-After": str(retry_after)},
     )
+
+
+def _collect_allowed_ticket_ids(
+    db, *, session_id: str, current_user_message: str
+) -> set[str]:
+    """Collect DMX-T-###### IDs issued/returned in this session or typed by the user."""
+    allowed = extract_ticket_ids(current_user_message)
+
+    session_tickets = db.execute(
+        select(Ticket.ticket_id).where(Ticket.session_id == session_id)
+    ).scalars().all()
+    allowed.update(tid.upper() for tid in session_tickets if tid)
+
+    used_actions = db.execute(
+        select(PendingAction).where(
+            PendingAction.session_id == session_id,
+            PendingAction.action == "create_support_ticket",
+            PendingAction.used_at.is_not(None),
+        )
+    ).scalars().all()
+    for pa in used_actions:
+        try:
+            payload = json.loads(pa.payload_json)
+        except ValueError:
+            continue
+        order_id = payload.get("order_id")
+        if not order_id:
+            continue
+        category = str(payload.get("category", "other"))
+        dup_tickets = db.execute(
+            select(Ticket.ticket_id).where(
+                Ticket.order_id == str(order_id),
+                Ticket.category == category,
+            )
+        ).scalars().all()
+        allowed.update(tid.upper() for tid in dup_tickets if tid)
+
+    user_msgs = db.execute(
+        select(Message.content)
+        .join(Conversation, Message.conversation_id == Conversation.id)
+        .where(
+            Conversation.session_id == session_id,
+            Message.role == "user",
+        )
+    ).scalars().all()
+    for text in user_msgs:
+        if text:
+            allowed.update(extract_ticket_ids(text))
+
+    return allowed
 
 
 def _extract_safety_guidance_from_rag(rag_result: PipelineResult | None) -> str:
@@ -352,6 +413,10 @@ async def chat(request: Request, body: ChatRequest):
         db.add(user_msg)
         db.commit()
 
+        allowed_ticket_ids = _collect_allowed_ticket_ids(
+            db, session_id=session_id, current_user_message=clean_message
+        )
+
         handoff_trigger = evaluate_handoff(
             db,
             message=clean_message,
@@ -416,21 +481,6 @@ async def chat(request: Request, body: ChatRequest):
                     if embed_calls > 0:
                         traffic.daily_cap.record_extra_calls(embed_calls)
                     rag_sources = rag_result.sources
-                    if rag_result.mode == "context" and rag_sources:
-                        yield _sse_event(
-                            "sources",
-                            {
-                                "sources": [
-                                    {
-                                        "n": s.n,
-                                        "doc_id": s.doc_id,
-                                        "title": s.title,
-                                        "section": s.section,
-                                    }
-                                    for s in rag_sources
-                                ]
-                            },
-                        )
                 safety_guidance = _extract_safety_guidance_from_rag(rag_result)
                 reply_text = f"{safety_guidance}\n\n{handoff_trigger.reply_text}"
 
@@ -488,6 +538,25 @@ async def chat(request: Request, body: ChatRequest):
                     )
                 )
                 db.commit()
+
+            if cited_nums and rag_sources:
+                cited_set = set(cited_nums)
+                cited_sources = [s for s in rag_sources if s.n in cited_set]
+                if cited_sources:
+                    yield _sse_event(
+                        "sources",
+                        {
+                            "sources": [
+                                {
+                                    "n": s.n,
+                                    "doc_id": s.doc_id,
+                                    "title": s.title,
+                                    "section": s.section,
+                                }
+                                for s in cited_sources
+                            ]
+                        },
+                    )
 
             yield _sse_event(
                 "done",
@@ -630,24 +699,9 @@ async def chat(request: Request, body: ChatRequest):
                 guard_prompt = rag_result.guard_system_prompt
                 rag_sources = rag_result.sources
 
-                if rag_result.mode == "context" and rag_sources:
-                    yield _sse_event(
-                        "sources",
-                        {
-                            "sources": [
-                                {
-                                    "n": s.n,
-                                    "doc_id": s.doc_id,
-                                    "title": s.title,
-                                    "section": s.section,
-                                }
-                                for s in rag_sources
-                            ]
-                        },
-                    )
-
             output_guard = OutputGuard(canary=canary, system_prompt=guard_prompt)
             markup_sanitizer = InternalMarkupSanitizer()
+            ticket_guard = TicketClaimGuard(allowed_ticket_ids)
             round_messages = list(selected_history)
             round_tickets: list[LimiterTicket] = [gen_ticket]
             total_in_tok = 0
@@ -691,6 +745,25 @@ async def chat(request: Request, body: ChatRequest):
                         if chunk.delta:
                             safe_delta = markup_sanitizer.feed(chunk.delta)
                             if safe_delta:
+                                safe_delta = ticket_guard.feed(safe_delta)
+                                if ticket_guard.triggered:
+                                    logger.warning(
+                                        "False ticket claim blocked: %s",
+                                        ",".join(ticket_guard.blocked_ids),
+                                    )
+                                    flagged = True
+                                    guard_triggered = True
+                                    final_status = "error"
+                                    accumulated = [SAFE_FALSE_TICKET_MESSAGE]
+                                    yield _sse_event(
+                                        "error",
+                                        {
+                                            "code": "output_blocked",
+                                            "message": SAFE_FALSE_TICKET_MESSAGE,
+                                        },
+                                    )
+                                    break
+                            if safe_delta:
                                 if ttft_ms is None:
                                     ttft_ms = int((time.monotonic() - gen_start) * 1000)
                                 candidate_text = "".join(accumulated) + safe_delta
@@ -729,30 +802,57 @@ async def chat(request: Request, body: ChatRequest):
                             )
 
                 if not client_disconnected and not guard_triggered:
-                    tail_delta = markup_sanitizer.flush()
-                    if tail_delta:
-                        if ttft_ms is None and gen_start is not None:
-                            ttft_ms = int((time.monotonic() - gen_start) * 1000)
-                        candidate_text = "".join(accumulated) + tail_delta
-                        incident = output_guard.check(candidate_text)
-                        if incident is not None:
-                            logger.error("Output guard triggered: %s", incident)
-                            flagged = True
-                            guard_triggered = True
-                            final_status = "error"
-                            accumulated = [
-                                f"I cannot share that information. How else can I help you with {settings.COMPANY_NAME} or general tech questions?"
-                            ]
-                            yield _sse_event(
-                                "error",
-                                {
-                                    "code": "output_blocked",
-                                    "message": accumulated[0],
-                                },
-                            )
-                        else:
-                            accumulated.append(tail_delta)
-                            yield _sse_event("delta", {"text": tail_delta})
+                    tail_parts: list[str] = []
+                    markup_tail = markup_sanitizer.flush()
+                    if markup_tail:
+                        fed_tail = ticket_guard.feed(markup_tail)
+                        if fed_tail:
+                            tail_parts.append(fed_tail)
+                    if not ticket_guard.triggered:
+                        ticket_tail = ticket_guard.flush()
+                        if ticket_tail:
+                            tail_parts.append(ticket_tail)
+                    if ticket_guard.triggered:
+                        logger.warning(
+                            "False ticket claim blocked on flush: %s",
+                            ",".join(ticket_guard.blocked_ids),
+                        )
+                        flagged = True
+                        guard_triggered = True
+                        final_status = "error"
+                        accumulated = [SAFE_FALSE_TICKET_MESSAGE]
+                        yield _sse_event(
+                            "error",
+                            {
+                                "code": "output_blocked",
+                                "message": SAFE_FALSE_TICKET_MESSAGE,
+                            },
+                        )
+                    else:
+                        tail_delta = "".join(tail_parts)
+                        if tail_delta:
+                            if ttft_ms is None and gen_start is not None:
+                                ttft_ms = int((time.monotonic() - gen_start) * 1000)
+                            candidate_text = "".join(accumulated) + tail_delta
+                            incident = output_guard.check(candidate_text)
+                            if incident is not None:
+                                logger.error("Output guard triggered: %s", incident)
+                                flagged = True
+                                guard_triggered = True
+                                final_status = "error"
+                                accumulated = [
+                                    f"I cannot share that information. How else can I help you with {settings.COMPANY_NAME} or general tech questions?"
+                                ]
+                                yield _sse_event(
+                                    "error",
+                                    {
+                                        "code": "output_blocked",
+                                        "message": accumulated[0],
+                                    },
+                                )
+                            else:
+                                accumulated.append(tail_delta)
+                                yield _sse_event("delta", {"text": tail_delta})
 
                 if client_disconnected or guard_triggered or not pending_tool_calls:
                     break
@@ -886,7 +986,7 @@ async def chat(request: Request, body: ChatRequest):
                     final_status = "error"
 
                 cited_nums = (
-                    validate_citations(raw_reply, rag_sources)
+                    validate_citations(stored_text, rag_sources)
                     if rag_result is not None and rag_result.mode == "context" and not guard_triggered
                     else []
                 )
@@ -952,6 +1052,25 @@ async def chat(request: Request, body: ChatRequest):
 
         if client_disconnected:
             return
+
+        if cited_nums and rag_sources and not guard_triggered:
+            cited_set = set(cited_nums)
+            cited_sources = [s for s in rag_sources if s.n in cited_set]
+            if cited_sources:
+                yield _sse_event(
+                    "sources",
+                    {
+                        "sources": [
+                            {
+                                "n": s.n,
+                                "doc_id": s.doc_id,
+                                "title": s.title,
+                                "section": s.section,
+                            }
+                            for s in cited_sources
+                        ]
+                    },
+                )
 
         yield _sse_event(
             "done",

@@ -1,6 +1,7 @@
 "use client";
 
 import { ChatMessageItem } from "@/lib/types";
+import { selectCitedSources } from "@/lib/chatUi";
 
 interface MessageBubbleProps {
   message: ChatMessageItem;
@@ -8,10 +9,9 @@ interface MessageBubbleProps {
 
 export function MessageBubble({ message }: MessageBubbleProps) {
   const isUser = message.role === "user";
-  const citedSet = new Set(message.cited ?? []);
   const citedSources =
-    !isUser && message.status !== "error" && citedSet.size > 0
-      ? (message.sources ?? []).filter((s) => citedSet.has(s.n))
+    !isUser && message.status !== "error"
+      ? selectCitedSources(message.sources, message.cited)
       : [];
 
   return (

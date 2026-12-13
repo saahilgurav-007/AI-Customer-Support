@@ -26,6 +26,7 @@ import {
   parseSseBlock,
   resolveSseErrorBanner,
   resolveVerificationSessionRefresh,
+  selectCitedSources,
 } from "../src/lib/chatUi.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -287,4 +288,19 @@ test("confirming a duplicate ticket displays existing ticket notice and number",
   });
   assert.ok(dupFallback?.feedbackMessage?.includes("DMX-T-000008"));
   assert.ok(dupFallback?.feedbackMessage?.toLowerCase().includes("already exists"));
+});
+
+test("selectCitedSources filters unused and repeated sources while preserving marker numbers", () => {
+  const sources = [
+    { n: 1, doc_id: "d1", title: "Doc 1", section: "Sec A" },
+    { n: 2, doc_id: "d2", title: "Doc 2", section: "Sec B" },
+    { n: 3, doc_id: "d2", title: "Doc 2", section: "Sec B" },
+    { n: 4, doc_id: "d3", title: "Doc 3", section: "Sec C" },
+  ];
+  assert.deepEqual(selectCitedSources(sources, []), []);
+  assert.deepEqual(selectCitedSources(sources, undefined), []);
+  assert.deepEqual(selectCitedSources(sources, [2, 3, 4]), [
+    { n: 2, doc_id: "d2", title: "Doc 2", section: "Sec B" },
+    { n: 4, doc_id: "d3", title: "Doc 3", section: "Sec C" },
+  ]);
 });

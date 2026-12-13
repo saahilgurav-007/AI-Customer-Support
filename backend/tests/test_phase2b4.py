@@ -269,6 +269,7 @@ async def test_embedding_limiter_falls_back_to_no_context(tmp_path):
         floor_score=0.68,
     )
     provider = MockLLMProvider()
+    provider.chunks_to_emit = ["Free shipping over $75 [S1]."]
     app = create_app(settings=cfg, llm_provider=provider, rag_pipeline=pipeline)
 
     transport = httpx.ASGITransport(app=app)

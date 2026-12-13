@@ -331,3 +331,29 @@ export function createRetryClientMessageId(
   }
   return next;
 }
+
+export function selectCitedSources(
+  sources?: SourceRef[],
+  cited?: number[]
+): SourceRef[] {
+  if (!sources || sources.length === 0 || !cited || cited.length === 0) {
+    return [];
+  }
+  const citedSet = new Set(cited);
+  const seenN = new Set<number>();
+  const seenKeys = new Set<string>();
+  const out: SourceRef[] = [];
+  for (const src of sources) {
+    if (!citedSet.has(src.n) || seenN.has(src.n)) {
+      continue;
+    }
+    const key = `${src.doc_id}\0${src.title}\0${src.section}`;
+    if (seenKeys.has(key)) {
+      continue;
+    }
+    seenN.add(src.n);
+    seenKeys.add(key);
+    out.push(src);
+  }
+  return out;
+}

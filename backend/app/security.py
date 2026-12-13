@@ -588,3 +588,79 @@ class InternalMarkupSanitizer:
             if rem:
                 self._has_emitted = True
         return rem
+
+
+_TICKET_ID_RE = re.compile(r"(?<![A-Za-z0-9])DMX-T-\d{6}(?!\d)", re.IGNORECASE)
+_TICKET_PREFIX = "DMX-T-"
+
+SAFE_FALSE_TICKET_MESSAGE = (
+    "I cannot confirm or provide a support ticket number because no ticket was created in this session. "
+    "Please use the ticket confirmation card if offered, or ask to create a support ticket."
+)
+
+
+def extract_ticket_ids(text: str) -> set[str]:
+    """Return normalized uppercase DMX-T-###### ticket IDs found in text."""
+    if not text:
+        return set()
+    return {m.group(0).upper() for m in _TICKET_ID_RE.finditer(text)}
+
+
+class TicketClaimGuard:
+    """Streaming guard that blocks any DMX-T-###### not issued/returned in session or typed by user."""
+
+    def __init__(self, allowed_ticket_ids: set[str] | frozenset[str] = frozenset()) -> None:
+        self._allowed = {tid.upper() for tid in allowed_ticket_ids}
+        self._buffer = ""
+        self.triggered = False
+        self.blocked_ids: list[str] = []
+
+    @staticmethod
+    def _find_hold_index(buf: str) -> int | None:
+        """Return earliest index of a trailing partial or unconfirmed DMX-T-###### candidate."""
+        start_min = max(0, len(buf) - 13)
+        for i in range(start_min, len(buf)):
+            if i > 0 and buf[i - 1].isalnum():
+                continue
+            tail = buf[i:].upper()
+            if len(tail) <= len(_TICKET_PREFIX):
+                if _TICKET_PREFIX.startswith(tail):
+                    return i
+            elif len(tail) <= 12 and tail.startswith(_TICKET_PREFIX) and tail[len(_TICKET_PREFIX) :].isdigit():
+                return i
+        return None
+
+    def _check_ready(self, ready: str) -> str:
+        for m in _TICKET_ID_RE.finditer(ready):
+            tid = m.group(0).upper()
+            if tid not in self._allowed:
+                self.triggered = True
+                self.blocked_ids.append(tid)
+                self._buffer = ""
+                return ""
+        return ready
+
+    def feed(self, chunk: str) -> str:
+        """Consume a stream chunk and return safe text, or empty string if blocked/buffered."""
+        if self.triggered or not chunk:
+            return ""
+        self._buffer += chunk
+        hold_idx = self._find_hold_index(self._buffer)
+        if hold_idx is not None:
+            ready = self._buffer[:hold_idx]
+            self._buffer = self._buffer[hold_idx:]
+            if not ready:
+                return ""
+            return self._check_ready(ready)
+        ready = self._buffer
+        self._buffer = ""
+        return self._check_ready(ready)
+
+    def flush(self) -> str:
+        """Flush remaining buffered text at stream end and check for unauthorized ticket IDs."""
+        if self.triggered or not self._buffer:
+            self._buffer = ""
+            return ""
+        ready = self._buffer
+        self._buffer = ""
+        return self._check_ready(ready)

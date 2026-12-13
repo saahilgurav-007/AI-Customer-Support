@@ -1,5 +1,12 @@
 # Changelog
 
+## Phase 5.1 — Citation Filtering, False Ticket Guard & Staff UTC Timestamps (2026-12-13)
+
+- **Citations (`backend/app/rag/pipeline.py`, `backend/app/routers/chat.py`, `frontend/src/lib/chatUi.ts`, `frontend/src/components/MessageBubble.tsx`)**: Deduplicated `(doc_id, title, section)` chunks in `format_retrieved_context`, deferred SSE `sources` emission until after reply generation containing only sources actually cited with `[S#]` (and emitting none when nothing is cited) with original `[S#]` marker numbers preserved, and added `selectCitedSources` defensive deduplication in the UI.
+- **False Ticket Claim Guard (`backend/app/security.py`, `backend/app/routers/chat.py`)**: Added streaming `TicketClaimGuard` (with split-chunk tail buffering) to block any `DMX-T-######` number in a reply that was not issued/returned by the server in the current session (`Ticket` or used `PendingAction`) or typed by the user in the session, replacing the false claim with a safe message (`output_blocked`) and flagging the `UsageLog`.
+- **Staff UTC Timestamps (`backend/app/routers/staff.py`)**: Added `_as_utc_iso()` to serialize naive SQLite datetimes with explicit `+00:00` UTC offsets for tickets, audit log entries, and uploaded documents (`created_at`, `reviewed_at`, `revoked_at`) without modifying stored database rows.
+- **Tests (`backend/tests/test_phase51_fixes.py`, `backend/tests/test_phase2b.py`, `frontend/scripts/chat-ui.test.mjs`)**: Added regression tests for citation filtering/deduplication, split-chunk false ticket blocking vs. allowed session/user tickets, and explicit UTC ISO offsets on all staff endpoints.
+
 ## Phase 4C.2 — Admin Document Screen (Frontend) (2026-12-13)
 
 - **Admin-Only Documents Tab (`frontend/src/components/StaffApp.tsx`, `frontend/src/components/AdminDocumentsPanel.tsx`)**: Added an admin-only `Documents` tab inside `/staff` (hidden from `agent` users) with document listing (`title`, `status`, upload/review/revoke timestamps, status filter, pagination), plain-text content viewer (`<pre>` without HTML/Markdown rendering or `dangerouslySetInnerHTML`), and status-gated `Approve` / `Reject` / `Revoke` actions with inline dark-mode confirmation steps (`Approve` offered only after opening the document content).

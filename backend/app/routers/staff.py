@@ -131,6 +131,13 @@ def _record_audit(
     )
 
 
+def _as_utc_iso(dt: datetime) -> str:
+    """Serialize naive (SQLite) or aware datetimes as explicit UTC ISO-8601 strings."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc).isoformat()
+    return dt.astimezone(timezone.utc).isoformat()
+
+
 def _serialize_ticket(ticket: Ticket) -> dict[str, object]:
     return {
         "ticket_id": ticket.ticket_id,
@@ -139,7 +146,7 @@ def _serialize_ticket(ticket: Ticket) -> dict[str, object]:
         "summary_redacted": ticket.summary_redacted,
         "order_id": ticket.order_id,
         "status": ticket.status,
-        "created_at": ticket.created_at.isoformat(),
+        "created_at": _as_utc_iso(ticket.created_at),
     }
 
 
@@ -442,7 +449,7 @@ def staff_list_audit_log(
                     "target_type": row.target_type,
                     "target_id": row.target_id,
                     "detail": json.loads(row.detail_json) if row.detail_json else None,
-                    "created_at": row.created_at.isoformat(),
+                    "created_at": _as_utc_iso(row.created_at),
                 }
                 for row in rows
             ],
@@ -536,13 +543,13 @@ def _serialize_uploaded_doc(doc: UploadedDocument, *, include_content: bool = Fa
         "chunk_count": doc.chunk_count,
         "uploaded_by": doc.uploaded_by,
         "uploaded_by_username": doc.uploaded_by_username,
-        "created_at": doc.created_at.isoformat(),
+        "created_at": _as_utc_iso(doc.created_at),
         "reviewed_by": doc.reviewed_by,
         "reviewed_by_username": doc.reviewed_by_username,
-        "reviewed_at": doc.reviewed_at.isoformat() if doc.reviewed_at else None,
+        "reviewed_at": _as_utc_iso(doc.reviewed_at) if doc.reviewed_at else None,
         "revoked_by": doc.revoked_by,
         "revoked_by_username": doc.revoked_by_username,
-        "revoked_at": doc.revoked_at.isoformat() if doc.revoked_at else None,
+        "revoked_at": _as_utc_iso(doc.revoked_at) if doc.revoked_at else None,
     }
     if include_content:
         data["content"] = doc.content
