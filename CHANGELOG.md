@@ -1,5 +1,11 @@
 # Changelog
 
+## Phase 4C.2 — Admin Document Screen (Frontend) (2026-12-13)
+
+- **Admin-Only Documents Tab (`frontend/src/components/StaffApp.tsx`, `frontend/src/components/AdminDocumentsPanel.tsx`)**: Added an admin-only `Documents` tab inside `/staff` (hidden from `agent` users) with document listing (`title`, `status`, upload/review/revoke timestamps, status filter, pagination), plain-text content viewer (`<pre>` without HTML/Markdown rendering or `dangerouslySetInnerHTML`), and status-gated `Approve` / `Reject` / `Revoke` actions with inline dark-mode confirmation steps (`Approve` offered only after opening the document content).
+- **Client-Side Upload Validation & Error Handling (`frontend/src/lib/staffUi.ts`, `frontend/src/lib/staffApi.ts`, `frontend/src/lib/types.ts`)**: Added `.txt`/`.md` browser file reading via `TextDecoder("utf-8", { fatal: true })` and pasted-text upload validation rejecting invalid UTF-8 and payloads over 100 KB before sending, preserving typed text on upload failure, disabling action buttons while requests run, refreshing the list after mutations, and mapping `400`, `401`, `403`, `409`, `413`, `503`, and network errors.
+- **Dark-Mode File Input & Tests (`frontend/src/app/globals.css`, `frontend/scripts/staff-ui.test.mjs`)**: Styled `input[type="file"]` and `::file-selector-button` with theme tokens for dark mode and added unit/static-invariant tests for document validation, status/open-gating rules, error mapping, and admin-only gating.
+
 ## Phase 4C.1 — Admin Document Upload with Approval (Backend Only) (2026-12-13)
 
 - **Migration & Model (`backend/alembic/versions/0008_uploaded_documents.py`, `backend/app/models.py`)**: Added `uploaded_documents` table (`id`, `title`, `content`, `content_hash`, `status` `pending`/`approved`/`rejected`/`revoked`, `chunk_count`, uploader/reviewer/revoker metadata and timestamps). Backed up SQLite (`dmax_support.db.bak-phase4b`) and Qdrant (`qdrant.bak-phase4b`) prior to migration.

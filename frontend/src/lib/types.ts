@@ -115,3 +115,30 @@ export interface StaffAuditListResponse {
   entries: StaffAuditEntry[];
   total: number;
 }
+
+export type DocumentStatus = "pending" | "approved" | "rejected" | "revoked";
+
+export type DocumentActionType = "approve" | "reject" | "revoke";
+
+export interface StaffDocument {
+  id: string;
+  title: string;
+  content_hash: string;
+  status: DocumentStatus;
+  chunk_count: number;
+  uploaded_by: string;
+  uploaded_by_username: string;
+  created_at: string;
+  reviewed_by: string | null;
+  reviewed_by_username: string | null;
+  reviewed_at: string | null;
+  revoked_by: string | null;
+  revoked_by_username: string | null;
+  revoked_at: string | null;
+  content?: string;
+}
+
+export interface StaffDocumentListResponse {
+  documents: StaffDocument[];
+  total: number;
+}

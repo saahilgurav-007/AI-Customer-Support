@@ -4,7 +4,11 @@ import {
   StaffApiError,
 } from "./staffUi";
 import type {
+  DocumentActionType,
+  DocumentStatus,
   StaffAuditListResponse,
+  StaffDocument,
+  StaffDocumentListResponse,
   StaffLoginResponse,
   StaffTicket,
   StaffTicketListResponse,
@@ -170,6 +174,69 @@ export async function fetchStaffAuditLog(
     `/api/staff/audit${qs ? `?${qs}` : ""}`,
     {
       method: "GET",
+      token,
+    }
+  );
+}
+
+export async function fetchStaffDocuments(
+  token: string,
+  params: { status?: DocumentStatus | ""; limit?: number; offset?: number } = {}
+): Promise<StaffDocumentListResponse> {
+  const search = new URLSearchParams();
+  if (params.status) {
+    search.set("status", params.status);
+  }
+  if (typeof params.limit === "number") {
+    search.set("limit", String(params.limit));
+  }
+  if (typeof params.offset === "number") {
+    search.set("offset", String(params.offset));
+  }
+  const qs = search.toString();
+  return staffRequest<StaffDocumentListResponse>(
+    `/api/staff/documents${qs ? `?${qs}` : ""}`,
+    {
+      method: "GET",
+      token,
+    }
+  );
+}
+
+export async function fetchStaffDocumentDetail(
+  token: string,
+  docId: string
+): Promise<StaffDocument> {
+  return staffRequest<StaffDocument>(
+    `/api/staff/documents/${encodeURIComponent(docId)}`,
+    {
+      method: "GET",
+      token,
+    }
+  );
+}
+
+export async function uploadStaffDocument(
+  token: string,
+  title: string,
+  content: string
+): Promise<StaffDocument> {
+  return staffRequest<StaffDocument>("/api/staff/documents", {
+    method: "POST",
+    token,
+    body: { title, content },
+  });
+}
+
+export async function performStaffDocumentAction(
+  token: string,
+  docId: string,
+  action: DocumentActionType
+): Promise<StaffDocument> {
+  return staffRequest<StaffDocument>(
+    `/api/staff/documents/${encodeURIComponent(docId)}/${action}`,
+    {
+      method: "POST",
       token,
     }
   );

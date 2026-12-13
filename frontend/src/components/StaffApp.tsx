@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { AdminDocumentsPanel } from "@/components/AdminDocumentsPanel";
 import {
   fetchStaffAuditLog,
   fetchStaffMe,
@@ -70,8 +71,8 @@ export function StaffApp() {
   const [loginPending, setLoginPending] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  // Navigation tab (admin can switch to audit log)
-  const [activeTab, setActiveTab] = useState<"tickets" | "audit">("tickets");
+  // Navigation tab (admin can switch to audit log and documents)
+  const [activeTab, setActiveTab] = useState<"tickets" | "audit" | "documents">("tickets");
 
   // Ticket list state
   const [statusFilter, setStatusFilter] = useState<TicketStatus | "">("");
@@ -580,6 +581,22 @@ export function StaffApp() {
               }}
             >
               Audit Log
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "documents"}
+              onClick={() => setActiveTab("documents")}
+              className="min-h-[44px] px-4 rounded-[var(--radius-md)] border text-sm font-medium cursor-pointer"
+              style={{
+                backgroundColor:
+                  activeTab === "documents" ? "var(--primary)" : "var(--surface)",
+                borderColor:
+                  activeTab === "documents" ? "var(--primary)" : "var(--border)",
+                color: activeTab === "documents" ? "var(--on-primary)" : "var(--text)",
+              }}
+            >
+              Documents
             </button>
           </div>
         )}
@@ -1097,6 +1114,13 @@ export function StaffApp() {
               </div>
             )}
           </section>
+        )}
+
+        {activeTab === "documents" && isAdmin && (
+          <AdminDocumentsPanel
+            token={token}
+            onUnauthorized={() => resetToLogin(STAFF_SESSION_EXPIRED_ERROR)}
+          />
         )}
       </main>
     </div>
