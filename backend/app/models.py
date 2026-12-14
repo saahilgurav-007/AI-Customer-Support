@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -163,8 +163,20 @@ class OrderItem(Base):
     order: Mapped[Order] = relationship(back_populates="items")
 
 
+ACTIVE_TICKET_CLOSED_STATUSES: tuple[str, ...] = ("closed", "resolved")
+
+
 class Ticket(Base):
     __tablename__ = "tickets"
+    __table_args__ = (
+        Index(
+            "uq_tickets_active_order_category",
+            "order_id",
+            "category",
+            unique=True,
+            sqlite_where=text("order_id IS NOT NULL AND status NOT IN ('closed', 'resolved')"),
+        ),
+    )
 
     ticket_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     session_id: Mapped[str] = mapped_column(

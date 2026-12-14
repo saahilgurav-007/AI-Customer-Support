@@ -64,3 +64,10 @@ SQLite database managed via SQLAlchemy 2 (`backend/app/models.py`) and Alembic m
   - `uploaded_by` (FK -> `staff_users.id` SET NULL, nullable), `uploaded_by_username` (nullable), `created_at`
   - `reviewed_by` (FK -> `staff_users.id` SET NULL, nullable), `reviewed_by_username` (nullable), `reviewed_at` (nullable)
   - `revoked_by` (FK -> `staff_users.id` SET NULL, nullable), `revoked_by_username` (nullable), `revoked_at` (nullable)
+
+## Phase 5.2 Active Ticket Uniqueness Index (0009)
+
+- **`tickets` (`uq_tickets_active_order_category`)**:
+  - Partial unique index on `(order_id, category)` with `WHERE order_id IS NOT NULL AND status NOT IN ('closed', 'resolved')`.
+  - Enforces at most one active (`open`, `in_progress`, etc.) ticket per `(order_id, category)` at the database level.
+  - Tickets with `order_id IS NULL` are excluded from the partial index and may have multiple active tickets in the same category; closing or resolving an existing ticket removes it from the index so a new ticket for that `(order_id, category)` is allowed.

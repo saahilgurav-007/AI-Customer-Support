@@ -13,9 +13,17 @@ from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.auth import require_active_session
-from app.models import Order, OrderVerification, PendingAction, Ticket, VerificationAttempt
+from app.models import (
+    ACTIVE_TICKET_CLOSED_STATUSES,
+    Order,
+    OrderVerification,
+    PendingAction,
+    Ticket,
+    VerificationAttempt,
+)
 from app.security import (
     ActionTokenError,
     hash_ip,
@@ -176,6 +184,38 @@ def _next_ticket_id(db) -> str:
     return f"DMX-T-{count + 1:06d}"
 
 
+def _find_active_duplicate_ticket(db, *, order_id: str, category: str) -> Ticket | None:
+    return (
+        db.execute(
+            select(Ticket)
+            .where(
+                Ticket.order_id == order_id,
+                Ticket.category == category,
+                Ticket.status.notin_(ACTIVE_TICKET_CLOSED_STATUSES),
+            )
+            .order_by(Ticket.created_at.asc())
+            .limit(1)
+        )
+        .scalar_one_or_none()
+    )
+
+
+def _duplicate_ticket_response(existing_open: Ticket) -> dict[str, object]:
+    return {
+        "status": "duplicate",
+        "ticket_id": existing_open.ticket_id,
+        "existing_ticket_id": existing_open.ticket_id,
+        "category": existing_open.category,
+        "priority": existing_open.priority,
+        "order_id": existing_open.order_id,
+        "summary": existing_open.summary_redacted,
+        "message": (
+            f"An open {existing_open.category} ticket ({existing_open.ticket_id}) "
+            f"already exists for order {existing_open.order_id}."
+        ),
+    }
+
+
 @router.post("/api/actions/confirm")
 def confirm_action(request: Request, body: ActionTokenRequest):
     session_id, _ = require_active_session(request)
@@ -252,18 +292,8 @@ def confirm_action(request: Request, body: ActionTokenRequest):
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Order verification required for this order.",
                 )
-            existing_open = (
-                db.execute(
-                    select(Ticket)
-                    .where(
-                        Ticket.order_id == order_id,
-                        Ticket.category == category,
-                        Ticket.status.notin_(("closed", "resolved")),
-                    )
-                    .order_by(Ticket.created_at.asc())
-                    .limit(1)
-                )
-                .scalar_one_or_none()
+            existing_open = _find_active_duplicate_ticket(
+                db, order_id=str(order_id), category=category
             )
             if existing_open is not None:
                 db.commit()
@@ -273,33 +303,64 @@ def confirm_action(request: Request, body: ActionTokenRequest):
                     existing_open.category,
                     existing_open.order_id,
                 )
-                return {
-                    "status": "duplicate",
-                    "ticket_id": existing_open.ticket_id,
-                    "existing_ticket_id": existing_open.ticket_id,
-                    "category": existing_open.category,
-                    "priority": existing_open.priority,
-                    "order_id": existing_open.order_id,
-                    "summary": existing_open.summary_redacted,
-                    "message": (
-                        f"An open {existing_open.category} ticket ({existing_open.ticket_id}) "
-                        f"already exists for order {existing_open.order_id}."
-                    ),
-                }
+                return _duplicate_ticket_response(existing_open)
 
         summary_clean = redact_pii(str(payload.get("summary_redacted", ""))).strip()
-        ticket = Ticket(
-            ticket_id=_next_ticket_id(db),
-            session_id=session_id,
-            category=category,
-            priority=str(payload.get("priority", "normal")),
-            summary_redacted=summary_clean,
-            order_id=order_id,
-            status="open",
-            created_at=now,
-        )
-        db.add(ticket)
-        db.commit()
+        priority = str(payload.get("priority", "normal"))
+        ticket: Ticket | None = None
+        for attempt in range(3):
+            candidate = Ticket(
+                ticket_id=_next_ticket_id(db),
+                session_id=session_id,
+                category=category,
+                priority=priority,
+                summary_redacted=summary_clean,
+                order_id=order_id,
+                status="open",
+                created_at=now,
+            )
+            db.add(candidate)
+            try:
+                db.commit()
+                ticket = candidate
+                break
+            except IntegrityError:
+                db.rollback()
+                if order_id is not None:
+                    existing_open = _find_active_duplicate_ticket(
+                        db, order_id=str(order_id), category=category
+                    )
+                    if existing_open is not None:
+                        db.execute(
+                            update(PendingAction)
+                            .where(
+                                PendingAction.token_id == claims.token_id,
+                                PendingAction.session_id == session_id,
+                                PendingAction.used_at.is_(None),
+                            )
+                            .values(used_at=now)
+                        )
+                        db.commit()
+                        logger.info(
+                            "Duplicate active ticket prevented on constraint conflict: existing_ticket_id=%s category=%s order_id=%s",
+                            existing_open.ticket_id,
+                            existing_open.category,
+                            existing_open.order_id,
+                        )
+                        return _duplicate_ticket_response(existing_open)
+                if attempt == 2:
+                    raise
+                # Re-claim PendingAction before retrying ticket_id generation
+                db.execute(
+                    update(PendingAction)
+                    .where(
+                        PendingAction.token_id == claims.token_id,
+                        PendingAction.session_id == session_id,
+                        PendingAction.used_at.is_(None),
+                    )
+                    .values(used_at=now)
+                )
+        assert ticket is not None
         logger.info(
             "Support ticket confirmed: ticket_id=%s category=%s priority=%s",
             ticket.ticket_id,

@@ -1,5 +1,11 @@
 # Changelog
 
+## Phase 5.2 — DB-Enforced Active Ticket Uniqueness (2026-12-14)
+
+- **Migration & Model (`backend/alembic/versions/0009_unique_active_ticket_per_order_category.py`, `backend/app/models.py`)**: Added partial unique index `uq_tickets_active_order_category` on `tickets(order_id, category)` where `order_id IS NOT NULL AND status NOT IN ('closed', 'resolved')` (tickets with `order_id IS NULL` remain unrestricted; closed/resolved tickets allow new tickets for the same `(order_id, category)`). Backed up SQLite (`dmax_support.db.bak-phase51`) prior to migration.
+- **Conflict Handling (`backend/app/routers/store.py`)**: Shared `ACTIVE_TICKET_CLOSED_STATUSES`, `_find_active_duplicate_ticket`, and `_duplicate_ticket_response` between the pre-check and `IntegrityError` recovery in `POST /api/actions/confirm` so concurrent confirms return the standard `status: "duplicate"` JSON response (HTTP 200) instead of HTTP 500.
+- **Tests (`backend/tests/test_phase52_ticket_constraint.py`, `backend/tests/test_phase30.py`)**: Added tests for the partial unique index (including `order_id IS NULL` and closed-ticket re-creation), concurrent confirms, `IntegrityError` conflict recovery, and grouped-marker (`[S1, S2]`) long-reply citation SSE output.
+
 ## Phase 5.1 — Citation Filtering, False Ticket Guard & Staff UTC Timestamps (2026-12-13)
 
 - **Citations (`backend/app/rag/pipeline.py`, `backend/app/routers/chat.py`, `frontend/src/lib/chatUi.ts`, `frontend/src/components/MessageBubble.tsx`)**: Deduplicated `(doc_id, title, section)` chunks in `format_retrieved_context`, deferred SSE `sources` emission until after reply generation containing only sources actually cited with `[S#]` (and emitting none when nothing is cited) with original `[S#]` marker numbers preserved, and added `selectCitedSources` defensive deduplication in the UI.
