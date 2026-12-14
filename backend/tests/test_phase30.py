@@ -88,6 +88,43 @@ def test_sse_done_cited_matches_grouped_markers(tmp_path: Path) -> None:
     assert set(done_payload["cited"]) == {1, 2, 3}
 
 
+def test_sse_done_cited_grouped_markers_long_reply(tmp_path: Path) -> None:
+    db_path = tmp_path / "cited_long.db"
+    cfg = make_test_settings(db_path)
+    provider = MockLLMProvider()
+    long_filler = " ".join(["Our standard policy applies to eligible items."] * 120)
+    provider.chunks_to_emit = [
+        "Shipping is free on qualifying orders [S1, S2]. ",
+        long_filler + " ",
+        "Please keep your packaging intact [S2, S3].",
+    ]
+
+    hits = [
+        SearchHit(score=0.90, doc_id="d1", title="T1", section="Sec1", chunk_index=0, text="Free shipping."),
+        SearchHit(score=0.85, doc_id="d2", title="T2", section="Sec2", chunk_index=0, text="30-day returns."),
+        SearchHit(score=0.80, doc_id="d3", title="T3", section="Sec3", chunk_index=0, text="Original packaging."),
+    ]
+    pipe = RagPipeline(
+        embedder=_StubEmbedder(),
+        vector_store=_StubVectorStore(hits),
+        context_system_prompt="CTX",
+        no_context_system_prompt="NO_CTX",
+        floor_score=0.65,
+    )
+    app = create_app(settings=cfg, llm_provider=provider, rag_pipeline=pipe)
+    client = TestClient(app)
+    token = client.post("/api/session").json()["token"]
+    resp = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"client_message_id": "grp-long-1", "message": "shipping and returns?"},
+    )
+    assert resp.status_code == 200
+    done_line = [b for b in resp.text.split("\n\n") if b.startswith("event: done")][0]
+    done_payload = json.loads(done_line.split("data: ", 1)[1])
+    assert set(done_payload["cited"]) == {1, 2, 3}
+
+
 def test_prompt_assembly_in_two_mode_and_unified_modes() -> None:
     assert Settings.model_fields["PROMPT_MODE"].default == "unified"
 
