@@ -15,6 +15,6 @@ A PDF tax invoice is generated automatically as soon as your order ships. To dow
 
 Business buyers can enter a **Tax ID / VAT / GSTIN** on the checkout payment screen before placing the order. For compliance reasons, DMax **cannot add or modify a business tax ID retroactively** once an invoice has been issued.
 
-## Sales Tax Breakdown
+## GST Breakdown
 
-Applicable state and local sales taxes are calculated at checkout based on your shipping destination and itemized separately on the PDF invoice alongside SKU codes, quantities, and shipping charges.
+Applicable GST (CGST, SGST, or IGST) is calculated at checkout based on your shipping destination and itemized separately on the PDF invoice alongside SKU codes, quantities, and shipping charges.

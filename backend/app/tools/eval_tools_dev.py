@@ -129,7 +129,7 @@ def _apply_setup(
         with session_factory() as db:
             p = db.get(Product, "DMX-EAR-0003")
             if p is not None:
-                p.price_cents = 13900
+                p.price_cents = 1199900
                 p.stock_status = "out_of_stock"
                 p.restock_eta = "2026-12-25"
                 p.stock_note = "Flash promo sold out"
@@ -144,7 +144,7 @@ def _apply_setup(
             ],
             [
                 StreamChunk(
-                    delta="The DMax SonicBuds Pro is currently Out of stock at $139.00 (restock ETA: 2026-12-25).",
+                    delta="The DMax SonicBuds Pro is currently Out of stock at ₹11,999 (restock ETA: 2026-12-25).",
                     done=True,
                     usage=UsageInfo(input_tokens=30, output_tokens=20),
                 )

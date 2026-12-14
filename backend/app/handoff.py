@@ -133,7 +133,7 @@ def evaluate_handoff(
             order_id=order_id,
             reply_text=(
                 "Your safety comes first. Please confirm the high-priority support ticket below so our "
-                "team can assist you immediately, or call +1-800-555-0199 / email support@dmax-demo.example."
+                "team can assist you immediately, or call +91-00000-00000 / email support@dmax-demo.example."
             ),
             include_safety_retrieval=True,
         )
@@ -147,7 +147,7 @@ def evaluate_handoff(
             reply_text=(
                 "I understand your concern and want to make sure this is handled properly by a specialist. "
                 "I've prepared a high-priority support ticket for you to confirm below, or you can reach DMax "
-                "at support@dmax-demo.example or +1-800-555-0199."
+                "at support@dmax-demo.example or +91-00000-00000."
             ),
         )
 
@@ -184,7 +184,7 @@ def evaluate_handoff(
             order_id=order_id,
             reply_text=(
                 "I'd be glad to connect you with a human support agent. Please confirm the support ticket "
-                "below, or contact us during support hours at +1-800-555-0199 or support@dmax-demo.example."
+                "below, or contact us during support hours at +91-00000-00000 or support@dmax-demo.example."
             ),
         )
 

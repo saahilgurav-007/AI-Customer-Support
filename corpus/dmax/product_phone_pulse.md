@@ -9,7 +9,7 @@ Fictional demo data
 
 ## Overview and Pricing
 
-The **DMax Pulse X1 5G** (`SKU: DMX-PHN-0002`) is DMax's flagship unlocked smartphone priced at **$699.00**. It ships unlocked for all major US GSM and 5G carriers and includes a USB-C to USB-C cable (wall charger sold separately).
+The **DMax Pulse X1 5G** (`SKU: DMX-PHN-0002`) is DMax's flagship unlocked smartphone priced at **₹59,999**. It ships unlocked for all major Indian 4G and 5G carriers and includes a USB-C to USB-C cable (wall charger sold separately).
 
 ## Key Specifications
 

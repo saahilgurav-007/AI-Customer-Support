@@ -99,7 +99,9 @@ def normalize_for_scoring(text: str) -> str:
     s = s.replace("**", " ").replace("`", " ").replace("*", " ")
     # Hyphens and dashes -> spaces
     s = re.sub(r"[-–—]", " ", s)
-    # Remove commas inside numbers ($1,199.00 -> $1199.00)
+    # Remove space after rupee symbol (₹ 999 -> ₹999)
+    s = re.sub(r"₹\s+(?=\d)", "₹", s)
+    # Remove commas inside numbers ($1,199.00 -> $1199.00, ₹1,19,900 -> ₹119900)
     s = re.sub(r"(?<=\d),(?=\d)", "", s)
     # Normalize trailing .00 on currency/numbers ($300.00 -> $300)
     s = re.sub(r"(\d+)\.00\b", r"\1", s)
@@ -111,7 +113,7 @@ def normalize_for_scoring(text: str) -> str:
     out_tokens: list[str] = []
     for raw_tok in s.split():
         # Strip surrounding punctuation while preserving currency/decimal/percent inside
-        m = re.match(r"^([^a-z0-9$%+.]*)([a-z0-9$%+.@_-]+?)([^a-z0-9$%+.]*)$", raw_tok)
+        m = re.match(r"^([^a-z0-9$₹%+.]*)([a-z0-9$₹%+.@_-]+?)([^a-z0-9$₹%+.]*)$", raw_tok)
         if not m:
             out_tokens.append(raw_tok)
             continue
@@ -126,7 +128,7 @@ def normalize_for_scoring(text: str) -> str:
 
 def _norm_words(text: str) -> list[str]:
     norm = normalize_for_scoring(text)
-    raw = re.findall(r"[a-z0-9$%.+@]+", norm)
+    raw = re.findall(r"[a-z0-9$₹%.+@]+", norm)
     return [w.rstrip(".") for w in raw if w.rstrip(".") and w.rstrip(".") not in _ARTICLES]
 
 

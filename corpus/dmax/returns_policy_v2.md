@@ -19,4 +19,4 @@ To qualify for a full refund, items must be returned in like-new physical condit
 
 ## Refund Processing Time
 
-Once our warehouse receives and inspects the returned package (typically within 2 business days of arrival), refunds are issued to your **original payment method** within **5 to 7 business days**. Return shipping is free for defective items and $6.99 (deducted from the refund) for non-defective mail-in returns, or free when dropped off at a DMax Hub.
+Once our warehouse receives and inspects the returned package (typically within 2 business days of arrival), refunds are issued to your **original payment method** within **5 to 7 business days**. Return shipping is free for defective items and ₹99 (deducted from the refund) for non-defective mail-in returns, or free when dropped off at a DMax Hub.

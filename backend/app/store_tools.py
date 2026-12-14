@@ -224,12 +224,34 @@ def _wrap_untrusted(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def format_inr(amount_paise: int) -> str:
+    """Format an integer minor-unit amount (paise) in INR with Indian digit grouping."""
+    sign = "-" if amount_paise < 0 else ""
+    rupees, paise = divmod(abs(amount_paise), 100)
+    digits = str(rupees)
+    if len(digits) <= 3:
+        grouped = digits
+    else:
+        last3 = digits[-3:]
+        rest = digits[:-3]
+        groups: list[str] = []
+        while len(rest) > 2:
+            groups.append(rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            groups.append(rest)
+        grouped = ",".join(reversed(groups)) + "," + last3
+    if paise == 0:
+        return f"{sign}₹{grouped}"
+    return f"{sign}₹{grouped}.{paise:02d}"
+
+
 def _format_product_entry(p: Product) -> dict[str, Any]:
     return {
         "sku": p.sku,
         "name": p.name,
         "category": p.category,
-        "price": f"${p.price_cents / 100:,.2f}",
+        "price": format_inr(p.price_cents),
         "stock_status": p.stock_status,
         "status_text": _STOCK_STATUS_TEXT.get(p.stock_status, p.stock_status),
         "stock_note": p.stock_note,
@@ -376,13 +398,13 @@ def run_get_order_status(
         "eta_start": _as_utc(order.eta_start).isoformat() if order.eta_start else None,
         "eta_end": _as_utc(order.eta_end).isoformat() if order.eta_end else None,
         "overdue": overdue,
-        "total": f"${order.total_cents / 100:,.2f}",
+        "total": format_inr(order.total_cents),
         "items": [
             {
                 "sku": it.sku,
                 "name": it.product_name,
                 "qty": it.qty,
-                "unit_price": f"${it.unit_price_cents / 100:,.2f}",
+                "unit_price": format_inr(it.unit_price_cents),
             }
             for it in items
         ],

@@ -266,7 +266,7 @@ def test_contact_card_build_and_missing_doc_failure(tmp_path: Path) -> None:
 
 def test_refusal_wording_and_prompt_contact_card_guard() -> None:
     canary = generate_canary()
-    for version in ("support_v5.md", "support_v5_nocontext.md", "support_v6.md"):
+    for version in ("support_v5.md", "support_v5_nocontext.md", "support_v6.md", "support_v10.md"):
         rendered = load_system_prompt(
             app_name="DMax Assistant",
             company_name="DMax",
@@ -277,7 +277,7 @@ def test_refusal_wording_and_prompt_contact_card_guard() -> None:
         assert "I can't help with that." in rendered
         assert "I don't have access to that information right now" not in rendered
         assert "support@dmax-demo.example" in rendered
-        assert "+1-800-555-0199" in rendered
+        assert "+91-00000-00000" in rendered
         assert canary in rendered
 
         # OutputGuard must NOT false-positive when quoting the public contact card

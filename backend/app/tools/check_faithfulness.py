@@ -19,7 +19,7 @@ from app.rag.vector_store import LocalQdrantVectorStore, VectorStoreLockError
 REPO_ROOT = BACKEND_DIR.parent
 
 _SKU_RE = re.compile(r"\bDMX-[A-Z]{2,4}-\d{4}\b")
-_PRICE_RE = re.compile(r"\$\d[\d,]*(?:\.\d{2})?")
+_PRICE_RE = re.compile(r"(?:₹\s*|\$)\d[\d,]*(?:\.\d{2})?")
 _DURATION_RE = re.compile(r"\b\d+(?:\s*(?:-|to)\s*\d+)?\s+(?:day|days|month|months|year|years|hour|hours|minute|minutes)\b", re.I)
 _CITATION_STRIP_RE = re.compile(r"\[S\d+\]")
 _NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_.-])\d[\d,]*(?:\.\d+)?(?![A-Za-z0-9_.-])")
@@ -48,11 +48,13 @@ def find_ungrounded_claims(reply: str, chunk_texts: list[str]) -> list[str]:
     ungrounded: list[str] = []
     for claim in extract_claims(reply):
         lc = claim.lower()
-        lc_no_comma = lc.replace(",", "")
+        lc_no_comma = lc.replace(",", "").replace("₹ ", "₹")
         if lc in joined or lc_no_comma in joined_no_comma:
             continue
-        # Handle "$300" matching "$300.00" or "4" matching "4x"
-        if lc.startswith("$") and f"{lc_no_comma}.00" in joined_no_comma:
+        # Handle "$300" matching "$300.00" or "₹999" matching "₹999.00" or "4" matching "4x"
+        if lc_no_comma.startswith(("$", "₹")) and f"{lc_no_comma}.00" in joined_no_comma:
+            continue
+        if lc_no_comma.startswith(("$", "₹")) and lc_no_comma.endswith(".00") and lc_no_comma[:-3] in joined_no_comma:
             continue
         if lc.isdigit() and re.search(rf"\b{re.escape(lc)}x?\b", joined_no_comma):
             continue

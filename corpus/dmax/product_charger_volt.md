@@ -9,7 +9,7 @@ Fictional demo data
 
 ## Overview and Pricing
 
-The **DMax VoltGaN 100W 3-Port Charger** (`SKU: DMX-CHG-0006`) is a compact Gallium Nitride (GaN III) wall adapter priced at **$59.00** with foldable US prongs.
+The **DMax VoltGaN 100W 3-Port Charger** (`SKU: DMX-CHG-0006`) is a compact Gallium Nitride (GaN III) wall adapter priced at **₹4,999** with an India Type D/M 3-pin plug.
 
 ## Key Specifications
 

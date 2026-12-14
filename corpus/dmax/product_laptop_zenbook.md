@@ -9,7 +9,7 @@ Fictional demo data
 
 ## Overview and Pricing
 
-The **DMax AeroBook 14 Pro** (`SKU: DMX-LAP-0001`) is an ultraportable productivity laptop priced at **$1,199.00**. It weighs 1.24 kg in a CNC aluminum chassis and ships with a 65W VoltGaN-compatible USB-C power adapter.
+The **DMax AeroBook 14 Pro** (`SKU: DMX-LAP-0001`) is an ultraportable productivity laptop priced at **₹99,990**. It weighs 1.24 kg in a CNC aluminum chassis and ships with a 65W VoltGaN-compatible USB-C power adapter.
 
 ## Key Specifications
 

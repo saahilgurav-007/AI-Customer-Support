@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import random
 import re
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,6 +18,7 @@ from app.db import create_db_engine, create_session_factory, ensure_database_mig
 from app.logging_config import setup_logging
 from app.models import Order, OrderItem, Product
 from app.security import hash_pin
+from app.store_tools import format_inr
 
 REPO_ROOT = BACKEND_DIR.parent
 DEFAULT_DEMO_DATA_PATH = REPO_ROOT / "docs" / "DEMO_DATA.md"
@@ -49,7 +51,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-LAP-0001",
         name="DMax AeroBook 14 Pro",
         category="laptop",
-        price_cents=119900,
+        price_cents=9999000,
         stock_status="in_stock",
         stock_note="Ready to ship from fulfillment center",
         restock_eta=None,
@@ -58,16 +60,16 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-PHN-0002",
         name="DMax Pulse X1 5G",
         category="smartphone",
-        price_cents=69900,
+        price_cents=5999900,
         stock_status="in_stock",
-        stock_note="Unlocked US model available for standard or express dispatch",
+        stock_note="Unlocked India model available for standard or express dispatch",
         restock_eta=None,
     ),
     SeedProduct(
         sku="DMX-EAR-0003",
         name="DMax SonicBuds Pro",
         category="audio",
-        price_cents=14900,
+        price_cents=1299900,
         stock_status="low_stock",
         stock_note="Low stock in regional warehouse; may ship in 1-2 business days",
         restock_eta=None,
@@ -76,7 +78,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-TV-0004",
         name='DMax VisionMax 55" 4K QLED TV',
         category="tv",
-        price_cents=84900,
+        price_cents=6999000,
         stock_status="in_stock",
         stock_note="Ships via scheduled freight carrier",
         restock_eta=None,
@@ -85,7 +87,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-WCH-0005",
         name="DMax ChronoFit S2",
         category="wearable",
-        price_cents=22900,
+        price_cents=1899900,
         stock_status="backordered",
         stock_note="Temporarily backordered due to seasonal demand",
         restock_eta="2026-12-18",
@@ -94,7 +96,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-CHG-0006",
         name="DMax VoltGaN 100W 3-Port Charger",
         category="accessory",
-        price_cents=5900,
+        price_cents=499900,
         stock_status="in_stock",
         stock_note="Ready for same-day dispatch before cutoff",
         restock_eta=None,
@@ -103,7 +105,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-PWB-0007",
         name="DMax TitanCell 20000mAh Power Bank",
         category="accessory",
-        price_cents=7900,
+        price_cents=649900,
         stock_status="out_of_stock",
         stock_note="Currently out of stock",
         restock_eta="2026-12-20",
@@ -112,7 +114,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-RTR-0008",
         name="DMax AirMesh AX5400 Wi-Fi 6E Router",
         category="networking",
-        price_cents=17900,
+        price_cents=1499900,
         stock_status="in_stock",
         stock_note="Available for online order and Metro hub pickup",
         restock_eta=None,
@@ -122,7 +124,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-ACC-0009",
         name="DMax USB-C 100W Braided Cable (2m)",
         category="accessory",
-        price_cents=1900,
+        price_cents=149900,
         stock_status="in_stock",
         stock_note="Available for immediate dispatch",
         restock_eta=None,
@@ -131,7 +133,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-ACC-0010",
         name="DMax USB-C Fast Charging Cable (1m)",
         category="accessory",
-        price_cents=1400,
+        price_cents=99900,
         stock_status="low_stock",
         stock_note="Low stock remaining",
         restock_eta=None,
@@ -140,7 +142,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-ACC-0011",
         name="DMax AeroBook 14 Pro Sleeve",
         category="accessory",
-        price_cents=3900,
+        price_cents=299900,
         stock_status="in_stock",
         stock_note="Padded water-resistant laptop sleeve in stock",
         restock_eta=None,
@@ -149,7 +151,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-ACC-0012",
         name="DMax Pulse X1 5G Protective Case",
         category="accessory",
-        price_cents=2900,
+        price_cents=199900,
         stock_status="out_of_stock",
         stock_note="Currently out of stock",
         restock_eta="2026-12-22",
@@ -158,7 +160,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-ACC-0013",
         name="DMax VisionMax Ultra HDMI 2.1 Cable (3m)",
         category="accessory",
-        price_cents=2500,
+        price_cents=179900,
         stock_status="backordered",
         stock_note="Backordered; next shipment arriving soon",
         restock_eta="2026-12-19",
@@ -167,14 +169,14 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
         sku="DMX-ACC-0014",
         name="DMax ChronoFit S2 Sport Strap (22mm)",
         category="accessory",
-        price_cents=2400,
+        price_cents=149900,
         stock_status="in_stock",
         stock_note="In stock in slate black",
         restock_eta=None,
     ),
 )
 
-_CARRIERS = ("DMax Express", "UPS Ground", "FedEx Home", "DHL Parcel")
+_CARRIERS = ("DMax Express", "Blue Dart", "Delhivery", "DTDC")
 
 
 def parse_corpus_product_prices(corpus_dir: Path | None = None) -> dict[str, tuple[str, int]]:
@@ -182,7 +184,7 @@ def parse_corpus_product_prices(corpus_dir: Path | None = None) -> dict[str, tup
     target_dir = corpus_dir or (REPO_ROOT / "corpus" / "dmax")
     found: dict[str, tuple[str, int]] = {}
     pat = re.compile(
-        r"\*\*([^*]+)\*\*\s*\(`SKU:\s*(DMX-[A-Z]+-\d{4})`\).*?priced at\s*\*\*\$(\d[\d,]*\.\d{2})\*\*",
+        r"\*\*([^*]+)\*\*\s*\(`SKU:\s*(DMX-[A-Z]+-\d{4})`\).*?priced at\s*\*\*₹(\d[\d,]*(?:\.\d{2})?)\*\*",
         re.DOTALL,
     )
     for path in sorted(target_dir.glob("product_*.md")):
@@ -192,9 +194,12 @@ def parse_corpus_product_prices(corpus_dir: Path | None = None) -> dict[str, tup
             raise ValueError(f"Could not parse product SKU/name/price from {path.name}")
         name = m.group(1).strip()
         sku = m.group(2).strip()
-        dollars = m.group(3).replace(",", "")
-        whole, cents = dollars.split(".")
-        price_cents = int(whole) * 100 + int(cents)
+        amount = m.group(3).replace(",", "")
+        if "." in amount:
+            whole, paise = amount.split(".")
+            price_cents = int(whole) * 100 + int(paise)
+        else:
+            price_cents = int(amount) * 100
         found[sku] = (name, price_cents)
     return found
 
@@ -214,7 +219,7 @@ def _build_demo_credentials_markdown(demo_rows: list[dict[str, str]]) -> str:
     ]
     for p in SEED_PRODUCTS:
         lines.append(
-            f"| `{p.sku}` | {p.name} | {p.category} | ${p.price_cents / 100:,.2f} | `{p.stock_status}` | {p.restock_eta or '—'} |"
+            f"| `{p.sku}` | {p.name} | {p.category} | {format_inr(p.price_cents)} | `{p.stock_status}` | {p.restock_eta or '—'} |"
         )
     lines.extend(
         [
@@ -237,6 +242,7 @@ def seed_store(
     session_factory: sessionmaker[Session],
     *,
     demo_docs_path: Path | None = None,
+    preserve_existing_pins: bool = False,
 ) -> tuple[int, int]:
     """Deterministically seed 14 products and 40 orders (idempotent). Returns (products_count, orders_count)."""
     rng = random.Random(20261211)
@@ -330,8 +336,9 @@ def seed_store(
                 existing_o.eta_start = eta_start
                 existing_o.eta_end = eta_end
                 existing_o.total_cents = total_cents
-                existing_o.pin_hash = pin_hash
-                existing_o.pin_salt = pin_salt
+                if not preserve_existing_pins:
+                    existing_o.pin_hash = pin_hash
+                    existing_o.pin_salt = pin_salt
 
             db.execute(delete(OrderItem).where(OrderItem.order_id == order_id))
             for sp, qty in items_data:
@@ -349,7 +356,7 @@ def seed_store(
                 {
                     "order_id": order_id,
                     "status": status,
-                    "total": f"${total_cents / 100:,.2f}",
+                    "total": format_inr(total_cents),
                     "pin": pin_plain,
                 }
             )
@@ -366,8 +373,16 @@ def seed_store(
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Seed synthetic DMax store products and orders.")
     parser.add_argument("--no-docs", action="store_true", help="Do not write docs/DEMO_DATA.md.")
+    parser.add_argument(
+        "--preserve-pins",
+        action="store_true",
+        help="Keep existing order PIN hashes/salts untouched when updating existing orders.",
+    )
     args = parser.parse_args(argv)
 
     setup_logging()
@@ -377,7 +392,11 @@ def main(argv: list[str] | None = None) -> int:
     session_factory = create_session_factory(engine)
     try:
         docs_target = None if args.no_docs else DEFAULT_DEMO_DATA_PATH
-        p_count, o_count = seed_store(session_factory, demo_docs_path=docs_target)
+        p_count, o_count = seed_store(
+            session_factory,
+            demo_docs_path=docs_target,
+            preserve_existing_pins=args.preserve_pins,
+        )
     finally:
         engine.dispose()
 

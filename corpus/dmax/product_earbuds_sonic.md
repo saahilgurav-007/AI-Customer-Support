@@ -9,7 +9,7 @@ Fictional demo data
 
 ## Overview and Pricing
 
-The **DMax SonicBuds Pro** (`SKU: DMX-EAR-0003`) are active noise-cancelling true wireless earbuds priced at **$149.00**. Included in the box are three sizes of silicone ear tips (S, M, L) and a short USB-C charging cable.
+The **DMax SonicBuds Pro** (`SKU: DMX-EAR-0003`) are active noise-cancelling true wireless earbuds priced at **₹12,999**. Included in the box are three sizes of silicone ear tips (S, M, L) and a short USB-C charging cable.
 
 ## Key Specifications
 

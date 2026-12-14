@@ -9,7 +9,7 @@ Fictional demo data
 
 ## Overview and Pricing
 
-The **DMax ChronoFit S2** (`SKU: DMX-WCH-0005`) is a fitness and health smartwatch priced at **$229.00**, compatible with Android 10+ and iOS 15+ via the DMax Health app.
+The **DMax ChronoFit S2** (`SKU: DMX-WCH-0005`) is a fitness and health smartwatch priced at **₹18,999**, compatible with Android 10+ and iOS 15+ via the DMax Health app.
 
 ## Key Specifications
 

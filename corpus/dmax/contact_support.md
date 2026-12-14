@@ -9,17 +9,21 @@ Fictional demo data
 
 ## Customer Support Hours
 
-DMax live support agents are available during the following hours (Eastern Standard Time):
-- **Monday to Saturday**: 8:00 AM – 8:00 PM EST
-- **Sunday**: 10:00 AM – 5:00 PM EST
-- Closed on major federal holidays (New Year's Day, Thanksgiving, and Christmas Day).
+DMax live support agents are available during the following hours (Indian Standard Time):
+- **Monday to Saturday**: 8:00 AM – 8:00 PM IST
+- **Sunday**: 10:00 AM – 5:00 PM IST
+- Closed on major national holidays (Republic Day, Independence Day, and Gandhi Jayanti).
 
 ## Support Channels
 
 - **Live Chat**: Available 24/7 via DMax Assistant, with live human handoff during support hours.
 - **Email**: `support@dmax-demo.example` (first response within 24 business hours).
-- **Phone**: `+1-800-555-0199` (toll-free within the US during support hours).
+- **Phone**: `+91-00000-00000` (toll-free within India during support hours).
 
 ## Escalation and Business Inquiries
 
 For unresolved warranty or freight delivery issues, ask an agent for a **Tier-2 Escalation Ticket**; Tier-2 specialists respond within **24 business hours**.
+
+## Registered Office
+
+DMax Electronics India (Fictional Demo Store), 42 MG Road, Bengaluru, Karnataka 560001, India.

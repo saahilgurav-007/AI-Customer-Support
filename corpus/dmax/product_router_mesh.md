@@ -9,7 +9,7 @@ Fictional demo data
 
 ## Overview and Pricing
 
-The **DMax AirMesh AX5400 Wi-Fi 6E Router** (`SKU: DMX-RTR-0008`) is a tri-band whole-home router priced at **$179.00**, engineered for low-latency streaming and 4K gaming.
+The **DMax AirMesh AX5400 Wi-Fi 6E Router** (`SKU: DMX-RTR-0008`) is a tri-band whole-home router priced at **₹14,999**, engineered for low-latency streaming and 4K gaming.
 
 ## Key Specifications
 

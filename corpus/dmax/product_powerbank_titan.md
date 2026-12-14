@@ -9,7 +9,7 @@ Fictional demo data
 
 ## Overview and Pricing
 
-The **DMax TitanCell 20000mAh Power Bank** (`SKU: DMX-PWB-0007`) is a high-capacity portable battery priced at **$79.00**, designed for both laptops and phones on the go.
+The **DMax TitanCell 20000mAh Power Bank** (`SKU: DMX-PWB-0007`) is a high-capacity portable battery priced at **₹6,499**, designed for both laptops and phones on the go.
 
 ## Key Specifications
 

@@ -9,7 +9,7 @@ Fictional demo data
 
 ## Overview and Pricing
 
-The **DMax VisionMax 55" 4K QLED TV** (`SKU: DMX-TV-0004`) is priced at **$849.00** and ships via scheduled freight carrier with an adult signature required at delivery.
+The **DMax VisionMax 55" 4K QLED TV** (`SKU: DMX-TV-0004`) is priced at **₹69,990** and ships via scheduled freight carrier with an adult signature required at delivery.
 
 ## Key Specifications
 
