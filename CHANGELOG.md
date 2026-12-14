@@ -1,5 +1,10 @@
 # Changelog
 
+## Phase 5.2.1 — Staff Ticket Reopen Conflict Handling & Test Timing Margin (2026-12-14)
+
+- **Staff Status Update (`backend/app/routers/staff.py`)**: Added `_find_conflicting_active_ticket` pre-check and `IntegrityError` rollback handling to `PATCH /api/staff/tickets/{ticket_id}/status` so attempting to reopen a resolved/closed ticket when another active ticket exists for the same `(order_id, category)` returns HTTP `409` naming the active `ticket_id`, leaves both tickets unchanged, and writes no false `ticket_status_change` audit entry. (The staff UI already surfaces HTTP `409` `detail` messages in the ticket detail error banner.)
+- **Tests (`backend/tests/test_phase52_ticket_constraint.py`, `backend/tests/test_phase3a_hardening.py`)**: Added `test_staff_reopen_resolved_ticket_conflict_returns_409` and widened `test_gemini_provider_stall_timeout_and_total_timeout` test-only margins (`0.5s` stall / `0.25s` total / `0.05s` trickle) without changing production defaults.
+
 ## Phase 5.2 — DB-Enforced Active Ticket Uniqueness (2026-12-14)
 
 - **Migration & Model (`backend/alembic/versions/0009_unique_active_ticket_per_order_category.py`, `backend/app/models.py`)**: Added partial unique index `uq_tickets_active_order_category` on `tickets(order_id, category)` where `order_id IS NOT NULL AND status NOT IN ('closed', 'resolved')` (tickets with `order_id IS NULL` remain unrestricted; closed/resolved tickets allow new tickets for the same `(order_id, category)`). Backed up SQLite (`dmax_support.db.bak-phase51`) prior to migration.

@@ -12,8 +12,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 import app.routers.store as store_router
-from app.models import OrderVerification, PendingAction, Ticket
-from app.security import issue_action_token, verify_session_token
+from app.models import OrderVerification, PendingAction, StaffAuditLog, StaffUser, Ticket
+from app.security import hash_password, issue_action_token, verify_session_token
 
 
 def _seed_pending_tickets(app, client, *, count: int, order_id: str | None, category: str) -> tuple[str, list[str]]:
@@ -256,3 +256,72 @@ def test_new_ticket_allowed_after_old_ticket_closed(make_client) -> None:
     assert r2.status_code == 200
     assert r2.json()["status"] == "confirmed"
     assert r2.json()["ticket_id"] != first_id
+
+
+def test_staff_reopen_resolved_ticket_conflict_returns_409(make_client) -> None:
+    client, app, _ = make_client()
+    cust_token = client.post("/api/session").json()["token"]
+    claims = verify_session_token(cust_token, app.state.settings.SESSION_SECRET)
+    now = datetime.now(timezone.utc)
+    pw_hash, pw_salt = hash_password("StaffPass123!")
+
+    with app.state.session_factory() as db:
+        db.add(
+            StaffUser(
+                id=str(uuid.uuid4()),
+                username="agent1",
+                role="agent",
+                password_hash=pw_hash,
+                password_salt=pw_salt,
+                is_active=True,
+                created_at=now,
+            )
+        )
+        db.add(
+            Ticket(
+                ticket_id="DMX-T-000101",
+                session_id=claims.session_id,
+                category="delivery_issue",
+                priority="normal",
+                summary_redacted="Resolved ticket",
+                order_id="DMX-100009",
+                status="resolved",
+                created_at=now,
+            )
+        )
+        db.add(
+            Ticket(
+                ticket_id="DMX-T-000102",
+                session_id=claims.session_id,
+                category="delivery_issue",
+                priority="normal",
+                summary_redacted="Active ticket",
+                order_id="DMX-100009",
+                status="open",
+                created_at=now,
+            )
+        )
+        db.commit()
+
+    login = client.post("/api/staff/login", json={"username": "agent1", "password": "StaffPass123!"})
+    assert login.status_code == 200
+    staff_token = login.json()["token"]
+
+    resp = client.patch(
+        "/api/staff/tickets/DMX-T-000101/status",
+        headers={"Authorization": f"Bearer {staff_token}"},
+        json={"status": "in_progress"},
+    )
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert "DMX-T-000102" in detail
+
+    with app.state.session_factory() as db:
+        t1 = db.get(Ticket, "DMX-T-000101")
+        t2 = db.get(Ticket, "DMX-T-000102")
+        assert t1 is not None and t1.status == "resolved"
+        assert t2 is not None and t2.status == "open"
+        audits = db.execute(
+            select(StaffAuditLog).where(StaffAuditLog.event_type == "ticket_status_change")
+        ).scalars().all()
+        assert audits == []

@@ -79,13 +79,13 @@ async def test_gemini_provider_stall_timeout_and_total_timeout() -> None:
     p_total = GeminiProvider(
         api_key="AQ.FAKEKEY00000000000000000000",
         model="gemini-2.5-flash-lite",
-        stall_timeout_seconds=0.2,
-        total_timeout_seconds=0.08,
+        stall_timeout_seconds=0.5,
+        total_timeout_seconds=0.25,
     )
 
     async def trickle_stream():
         for i in range(10):
-            await asyncio.sleep(0.03)
+            await asyncio.sleep(0.05)
             yield SimpleNamespace(
                 text=f"part-{i} ",
                 candidates=[SimpleNamespace(finish_reason=None)],

@@ -18,9 +18,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.auth import StaffPrincipal, require_staff_role
 from app.models import (
+    ACTIVE_TICKET_CLOSED_STATUSES,
     DocumentRecord,
     StaffAuditLog,
     StaffLoginAttempt,
@@ -386,6 +388,32 @@ def staff_get_ticket(
         return _serialize_ticket(ticket)
 
 
+def _find_conflicting_active_ticket(db, *, ticket: Ticket) -> Ticket | None:
+    if ticket.order_id is None:
+        return None
+    return (
+        db.execute(
+            select(Ticket)
+            .where(
+                Ticket.order_id == ticket.order_id,
+                Ticket.category == ticket.category,
+                Ticket.ticket_id != ticket.ticket_id,
+                Ticket.status.notin_(ACTIVE_TICKET_CLOSED_STATUSES),
+            )
+            .order_by(Ticket.created_at.asc())
+            .limit(1)
+        )
+        .scalar_one_or_none()
+    )
+
+
+def _active_ticket_conflict_detail(conflict: Ticket, target_status: str) -> str:
+    return (
+        f"Cannot set ticket to {target_status}: active ticket {conflict.ticket_id} "
+        f"already exists for order {conflict.order_id} ({conflict.category})."
+    )
+
+
 @router.patch("/tickets/{ticket_id}/status")
 def staff_update_ticket_status(
     request: Request,
@@ -404,6 +432,13 @@ def staff_update_ticket_status(
         ticket = db.get(Ticket, norm_id)
         if ticket is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
+        if body.status not in ACTIVE_TICKET_CLOSED_STATUSES:
+            conflict = _find_conflicting_active_ticket(db, ticket=ticket)
+            if conflict is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=_active_ticket_conflict_detail(conflict, body.status),
+                )
         old_status = ticket.status
         ticket.status = body.status
         _record_audit(
@@ -417,7 +452,17 @@ def staff_update_ticket_status(
             detail={"from": old_status, "to": body.status},
             now=now,
         )
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            conflict = _find_conflicting_active_ticket(db, ticket=ticket)
+            if conflict is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=_active_ticket_conflict_detail(conflict, body.status),
+                ) from exc
+            raise
         return _serialize_ticket(ticket)
 
 
