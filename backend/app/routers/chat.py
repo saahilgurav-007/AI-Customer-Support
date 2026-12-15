@@ -718,12 +718,11 @@ async def _chat_impl(request: Request, body: ChatRequest, tracker: LatencyTracke
         cited_nums: list[int] = []
         shutdown_event: asyncio.Event | None = getattr(request.app.state, "shutdown_event", None)
 
-        yield _sse_event(
-            "meta",
-            {"conversation_id": conversation_id, "request_id": req_id, "cached": False},
-        )
-
         try:
+            yield _sse_event(
+                "meta",
+                {"conversation_id": conversation_id, "request_id": req_id, "cached": False},
+            )
             if gen_ticket.queued:
                 logger.info(
                     "Generation request queued: estimated_wait_s=%.1f",
@@ -1191,9 +1190,14 @@ async def _chat_impl(request: Request, body: ChatRequest, tracker: LatencyTracke
                 elif final_status != "complete":
                     stream_error_cat = "internal_error"
             total_status = "failure" if final_status != "complete" else "success"
+            total_err_cat = (
+                stream_error_cat
+                if (total_status == "failure" or safety_blocked)
+                else None
+            )
             tracker.flush(
                 status=total_status,
-                error_category=stream_error_cat if total_status == "failure" else None,
+                error_category=total_err_cat,
             )
 
         if client_disconnected:

@@ -571,6 +571,23 @@ def _execute_sync(
     return ToolExecutionOutcome(response=_wrap_untrusted({"error": "Tool not allowed."}))
 
 
+def _is_tool_error_response(response: Any) -> bool:
+    """Return True if a tool outcome response represents an error/failure shape."""
+    if not isinstance(response, dict):
+        return True
+    if "error" in response:
+        return True
+    untrusted = response.get("untrusted_data")
+    if isinstance(untrusted, dict):
+        if "error" in untrusted:
+            return True
+        if untrusted.get("status") in {"error", "failed", "limit_reached"}:
+            return True
+        if untrusted.get("ok") is False:
+            return True
+    return False
+
+
 async def execute_tool_call(
     *,
     session_factory: sessionmaker[Session],
@@ -626,7 +643,7 @@ async def execute_tool_call(
     # Log tool execution metadata without PINs, raw summaries, or personal text
     untrusted = outcome.response.get("untrusted_data", {})
     if tracker is not None:
-        has_tool_error = isinstance(untrusted, dict) and "error" in untrusted
+        has_tool_error = _is_tool_error_response(outcome.response)
         tracker.record_stage(
             stage="tool_execution",
             duration_ms=elapsed_float_ms,

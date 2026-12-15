@@ -71,8 +71,11 @@ def set_latency_tracker(tracker: LatencyTracker | None) -> contextvars.Token[Lat
 
 
 def reset_latency_tracker(token: contextvars.Token[LatencyTracker | None]) -> None:
-    """Restore the previous LatencyTracker context binding."""
-    _latency_tracker_var.reset(token)
+    """Restore the previous LatencyTracker context binding (idempotent on repeated resets)."""
+    try:
+        _latency_tracker_var.reset(token)
+    except (ValueError, RuntimeError):
+        _latency_tracker_var.set(None)
 
 
 def _normalize_error_category(error_category: str | None) -> str | None:
@@ -115,7 +118,7 @@ class LatencyTracker:
             raise ValueError(f"Unsupported latency status: {status!r}")
 
         safe_duration = round(max(0.0, float(duration_ms)), 3)
-        safe_err = _normalize_error_category(error_category) if status == "failure" else None
+        safe_err = _normalize_error_category(error_category)
         entry: dict[str, object] = {
             "stage": stage,
             "duration_ms": safe_duration,
@@ -135,7 +138,7 @@ class LatencyTracker:
 
         safe_status = status if status in ALLOWED_STATUSES else "failure"
         total_duration_ms = round(max(0.0, (time.perf_counter() - self.request_start) * 1000.0), 3)
-        safe_err = _normalize_error_category(error_category) if safe_status == "failure" else None
+        safe_err = _normalize_error_category(error_category)
 
         all_entries = list(self._records)
         all_entries.append(
