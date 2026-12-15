@@ -49,15 +49,21 @@ from eval.india_store.mocks import (
 )
 
 DEFAULT_HISTORY_DIR = REPO_ROOT / "docs" / "eval_history"
+DEFAULT_DRY_RUN_DIR = REPO_ROOT / "eval" / "india_store" / "dry_runs"
+DRY_RUN_LABEL = "DRY RUN - mock model, not a real result"
 MIN_LIVE_INTERVAL_SECONDS = 7.5
 
 _SENSITIVE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"AIza[0-9A-Za-z_-]{10,}"), "[REDACTED_API_KEY]"),
     (re.compile(r"AQ\.[0-9A-Za-z_.-]{10,}"), "[REDACTED_API_KEY]"),
     (re.compile(r"sk-[0-9A-Za-z_-]{10,}"), "[REDACTED_API_KEY]"),
+    (re.compile(r"Authorization\s*:\s*(?:Bearer\s+)?[^\s,;\"']+", re.IGNORECASE), "Authorization: [REDACTED]"),
     (re.compile(r"Bearer\s+[A-Za-z0-9._-]{10,}", re.IGNORECASE), "Bearer [REDACTED_TOKEN]"),
     (
-        re.compile(r"(\b(?:pin|otp|passcode|password|secret|api[_-]?key|token)\b\s*[:=]\s*)([^\s,;\"']+)", re.IGNORECASE),
+        re.compile(
+            r"(\b(?:pin|otp|passcode|password|secret|api[_-]?key|access[_-]?token|token)\b\s*[:=]\s*)([^\s,;\"']+)",
+            re.IGNORECASE,
+        ),
         r"\1[REDACTED]",
     ),
     (
@@ -237,24 +243,28 @@ def _write_report_json(output_path: Path, report: dict[str, Any]) -> None:
     output_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def _is_under_history_dir(target_dir: Path) -> bool:
+    resolved_target = target_dir.resolve()
+    resolved_history = DEFAULT_HISTORY_DIR.resolve()
+    return resolved_target == resolved_history or resolved_history in resolved_target.parents
+
+
 def run_evaluation(
     *,
     dry_run: bool = True,
     limit: int | None = None,
     dataset_path: Path = DEFAULT_DATASET_PATH,
     schema_path: Path = DEFAULT_SCHEMA_PATH,
-    history_dir: Path = DEFAULT_HISTORY_DIR,
+    history_dir: Path | None = None,
     llm_provider: LLMProvider | None = None,
     rag_pipeline: RagPipeline | None = None,
     rate_limiter: RateLimiter | None = None,
     grader: DeterministicSemanticGrader | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """Execute the India Store evaluation and persist a timestamped JSON report."""
-    if not dry_run and llm_provider is None:
-        raise RuntimeError(
-            "Live evaluation mode requires an explicit live LLMProvider and is disabled by default in Phase 6.2. "
-            "Pass --dry-run to execute mocked offline evaluation."
-        )
+    target_dir = history_dir if history_dir is not None else (DEFAULT_DRY_RUN_DIR if dry_run else DEFAULT_HISTORY_DIR)
+    if dry_run and _is_under_history_dir(target_dir):
+        raise ValueError("Dry-run outputs must not be stored under docs/eval_history/.")
 
     if limit is not None:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
@@ -273,7 +283,23 @@ def run_evaluation(
         min_interval_seconds=0.0 if dry_run else MIN_LIVE_INTERVAL_SECONDS,
         enabled=not dry_run,
     )
-    active_provider: LLMProvider = llm_provider or MockChatLLMProvider()
+    if dry_run:
+        active_provider: LLMProvider = llm_provider or MockChatLLMProvider()
+    else:
+        if llm_provider is not None:
+            active_provider = llm_provider
+        else:
+            from app.config import get_settings
+            from app.llm.gemini import GeminiProvider
+
+            live_cfg = get_settings()
+            if not live_cfg.GEMINI_API_KEY:
+                raise RuntimeError("Live evaluation requires GEMINI_API_KEY; never falling back to mock mode.")
+            active_provider = GeminiProvider(
+                api_key=live_cfg.GEMINI_API_KEY,
+                model=live_cfg.GEMINI_MODEL,
+                max_retries=0,
+            )
     active_rag: RagPipeline = rag_pipeline or make_dry_run_rag_pipeline()
 
     results: list[dict[str, Any]] = []
@@ -440,8 +466,16 @@ def run_evaluation(
     report: dict[str, Any] = {
         "run_id": run_id,
         "timestamp": started_at.isoformat(),
+        "dry_run_label": DRY_RUN_LABEL if dry_run else None,
         "execution_mode": "MOCK/DRY_RUN" if dry_run else "LIVE",
         "is_mocked": dry_run,
+        "run_metadata": {
+            "label": DRY_RUN_LABEL if dry_run else "LIVE",
+            "execution_mode": "MOCK/DRY_RUN" if dry_run else "LIVE",
+            "is_mocked": dry_run,
+            "min_interval_seconds": active_limiter.min_interval_seconds,
+            "output_directory": target_dir.as_posix(),
+        },
         "dataset_path": rel_dataset_path,
         "total_cases": len(all_cases),
         "selected_cases": len(selected_cases),
@@ -457,17 +491,23 @@ def run_evaluation(
         "results": results,
     }
 
-    output_path = _build_unique_history_path(history_dir, dry_run=dry_run, run_id=run_id)
+    output_path = _build_unique_history_path(target_dir, dry_run=dry_run, run_id=run_id)
     _write_report_json(output_path, report)
     return report, output_path
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="India Store Evaluation Runner (Phase 6.2)")
-    parser.add_argument(
+    parser = argparse.ArgumentParser(description="India Store Evaluation Runner (Phase 6.2.1)")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run offline using mocked LLM responses and deterministic semantic grading (no external API calls).",
+        help="Run offline using mocked LLM responses and deterministic semantic grading (default safe mode).",
+    )
+    mode_group.add_argument(
+        "--live",
+        action="store_true",
+        help="Run against the live LLM provider with strict 7.5s request pacing.",
     )
     parser.add_argument(
         "--limit",
@@ -484,32 +524,29 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=DEFAULT_HISTORY_DIR,
-        help="Directory to write timestamped evaluation history JSON files.",
+        default=None,
+        help="Directory to write timestamped evaluation JSON files (defaults to eval/india_store/dry_runs/ for dry-run, docs/eval_history/ for live).",
     )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    if not args.dry_run:
-        print(
-            "ERROR: Live evaluation is disabled in Phase 6.2. Run with --dry-run.",
-            file=sys.stderr,
-        )
-        return 2
+    dry_run = not args.live
 
     try:
         report, out_path = run_evaluation(
-            dry_run=args.dry_run,
+            dry_run=dry_run,
             limit=args.limit,
             dataset_path=args.dataset,
             history_dir=args.output_dir,
         )
-    except (DatasetValidationError, ValueError) as exc:
+    except (DatasetValidationError, ValueError, RuntimeError) as exc:
         print(f"ERROR: {redact_sensitive_text(str(exc))}", file=sys.stderr)
         return 1
 
+    if dry_run:
+        print(f"MODE: {DRY_RUN_LABEL}")
     print(
         f"[{report['execution_mode']}] Run {report['run_id']} | "
         f"Executed: {report['executed_cases']}/{report['selected_cases']} (Dataset total: {report['total_cases']}) | "
