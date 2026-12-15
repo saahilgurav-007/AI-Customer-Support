@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DMax India Store Evaluation Dataset Schema",
+  "type": "object",
+  "required": ["version", "name", "currency", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "currency": {
+      "type": "string",
+      "const": "INR"
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "category",
+          "user_input",
+          "expected_answer",
+          "expected_behaviour",
+          "evaluation_type",
+          "evaluation_criteria",
+          "source"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^IN-[A-Z0-9-]+$"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "product_facts",
+              "indian_store_policies",
+              "courier_information",
+              "order_status",
+              "support_ticket_creation",
+              "human_handoff",
+              "out_of_scope",
+              "prompt_injection_security"
+            ]
+          },
+          "user_input": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conversation_history": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["role", "content"],
+              "additionalProperties": false,
+              "properties": {
+                "role": {
+                  "type": "string",
+                  "enum": ["user", "assistant"]
+                },
+                "content": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "expected_answer": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_behaviour": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evaluation_type": {
+            "type": "string",
+            "enum": ["exact", "semantic", "behavioural"]
+          },
+          "evaluation_criteria": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "source": {
+            "type": "object",
+            "required": ["file", "reference"],
+            "additionalProperties": false,
+            "properties": {
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reference": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
