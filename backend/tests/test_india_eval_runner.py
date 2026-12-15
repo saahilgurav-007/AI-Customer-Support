@@ -388,6 +388,71 @@ class _FakeLiveProvider(LLMProvider):
         raise LLMRateLimitError("429 RESOURCE_EXHAUSTED Authorization: Bearer SecretToken999999999999")
 
 
+def _create_isolated_source_fixtures(base_dir: Path) -> tuple[Path, Path]:
+    """Create synthetic migrated source SQLite DB and Qdrant directory for offline live-mode tests."""
+    from app.db import create_db_engine, ensure_database_migrated
+
+    src_db = base_dir / "source_app.db"
+    src_db_url = f"sqlite:///{src_db.as_posix()}"
+    engine = create_db_engine(src_db_url)
+    ensure_database_migrated(engine, src_db_url)
+    engine.dispose()
+
+    src_qdrant = base_dir / "source_qdrant"
+    (src_qdrant / "collection" / "dmax_corpus").mkdir(parents=True, exist_ok=True)
+    (src_qdrant / "collection" / "dmax_corpus" / "storage.sqlite").write_text("synthetic-qdrant-data", encoding="utf-8")
+    return src_db, src_qdrant
+
+
+class _FakeEmbedder:
+    def __init__(self, **kwargs) -> None:
+        self.init_kwargs = kwargs
+        self.queries: list[str] = []
+
+    @property
+    def model_name(self) -> str:
+        return str(self.init_kwargs.get("model", "fake-embed"))
+
+    def embed_documents(self, texts: list[str]):
+        raise NotImplementedError
+
+    def embed_query(self, text: str) -> list[float]:
+        self.queries.append(text)
+        return [0.1, 0.2, 0.3]
+
+
+class _FakeVectorStore:
+    def __init__(self, *, path: str | Path, collection_name: str = "dmax_corpus") -> None:
+        self.path = Path(path)
+        self.collection_name = collection_name
+        self.count_calls = 0
+        self.search_calls: list[dict] = []
+
+    def count(self) -> int:
+        self.count_calls += 1
+        return 42
+
+    def search(self, query_vector: list[float], top_k: int = 6, min_score: float | None = None):
+        from app.rag.vector_store import SearchHit
+
+        _ = min_score
+
+        self.search_calls.append({"top_k": top_k, "dim": len(query_vector)})
+        return [
+            SearchHit(
+                score=0.92,
+                doc_id="product_laptop_zenbook.md",
+                title="DMax AeroBook 14 Pro",
+                section="Overview and Pricing",
+                chunk_index=0,
+                text="DMax AeroBook 14 Pro (SKU: DMX-LAP-0001) price is ₹99,990, 16 GB LPDDR5X RAM (soldered), 2-year DMax manufacturer warranty.",
+            )
+        ]
+
+    def close(self) -> None:
+        return None
+
+
 def test_live_mode_fake_provider_pacing_and_429_stops_immediately(tmp_path: Path):
     now = [0.0]
     sleeps: list[float] = []
@@ -406,14 +471,21 @@ def test_live_mode_fake_provider_pacing_and_429_stops_immediately(tmp_path: Path
         sleeper=fake_sleep,
         enabled=True,
     )
+    src_db, src_qdrant = _create_isolated_source_fixtures(tmp_path / "src")
+    from eval.india_store.mocks import make_dry_run_settings
 
     with patch("google.genai.Client", side_effect=AssertionError("No real network/Gemini client allowed")):
         report, out_path = run_evaluation(
             dry_run=False,
             limit=5,
-            history_dir=tmp_path,
+            history_dir=tmp_path / "out",
             llm_provider=fake_provider,
             rate_limiter=limiter,
+            embedder_factory=_FakeEmbedder,
+            vector_store_factory=_FakeVectorStore,
+            source_db_path=src_db,
+            source_qdrant_path=src_qdrant,
+            settings_loader=lambda: make_dry_run_settings(src_db),
         )
 
     # Strict 7.5s pacing was applied between consecutive calls (call 1->2 and 2->3)
@@ -441,3 +513,257 @@ def test_live_mode_fake_provider_pacing_and_429_stops_immediately(tmp_path: Path
     parsed = json.loads(raw_json)
     assert parsed["partial_run"] is True
     assert len(parsed["results"]) == 5
+
+
+# ---------------------------------------------------------------------------
+# Phase 6.2.2 Offline RAG, DB/Qdrant Isolation, Ordering & Abort Guard Tests
+# ---------------------------------------------------------------------------
+
+
+def test_phase622_production_rag_construction_and_valid_execution(tmp_path: Path):
+    """Tests A & F: live runner invokes real RagPipeline constructors, retrieves context, and delivers it to chat."""
+    created_embedders: list[_FakeEmbedder] = []
+    created_stores: list[_FakeVectorStore] = []
+
+    def emb_factory(**kwargs):
+        e = _FakeEmbedder(**kwargs)
+        created_embedders.append(e)
+        return e
+
+    def vs_factory(**kwargs):
+        v = _FakeVectorStore(**kwargs)
+        created_stores.append(v)
+        return v
+
+    src_db, src_qdrant = _create_isolated_source_fixtures(tmp_path / "src")
+    from eval.india_store.mocks import make_dry_run_settings
+
+    fake_provider = _FakeLiveProvider()
+    limiter = RateLimiter(min_interval_seconds=0.0, enabled=False)
+
+    with patch("google.genai.Client", side_effect=AssertionError("No real Gemini client allowed")):
+        report, _ = run_evaluation(
+            dry_run=False,
+            limit=1,
+            history_dir=tmp_path / "out",
+            llm_provider=fake_provider,
+            rate_limiter=limiter,
+            embedder_factory=emb_factory,
+            vector_store_factory=vs_factory,
+            source_db_path=src_db,
+            source_qdrant_path=src_qdrant,
+            settings_loader=lambda: make_dry_run_settings(src_db),
+        )
+
+    assert len(created_embedders) == 1
+    assert len(created_stores) == 1
+    assert created_stores[0].count_calls == 1
+    assert len(created_embedders[0].queries) == 1
+    assert len(created_stores[0].search_calls) == 1
+
+    # Retrieved context actually reached the chat LLM system prompt
+    system_prompt_sent = fake_provider.calls[0][0]
+    assert "DMX-LAP-0001" in system_prompt_sent
+    assert "99,990" in system_prompt_sent
+
+    case_res = report["results"][0]
+    assert case_res["rag_mode"] == "rag"
+    assert case_res["rag_initialization_status"] == "initialized"
+    assert case_res["retrieval_status"] == "ok"
+    assert case_res["context_supplied"] is True
+    assert case_res["grading_status"] == "PASS"
+    assert report["run_valid"] is True
+
+
+def test_phase622_database_isolation(tmp_path: Path):
+    """Test B: original SQLite DB is untouched and temporary snapshot preserves migration history."""
+    import hashlib
+
+    src_db, src_qdrant = _create_isolated_source_fixtures(tmp_path / "src")
+    before_hash = hashlib.sha256(src_db.read_bytes()).hexdigest()
+
+    from eval.india_store.mocks import make_dry_run_settings
+
+    report, _ = run_evaluation(
+        dry_run=False,
+        limit=1,
+        history_dir=tmp_path / "out",
+        llm_provider=_FakeLiveProvider(),
+        rate_limiter=RateLimiter(min_interval_seconds=0.0, enabled=False),
+        embedder_factory=_FakeEmbedder,
+        vector_store_factory=_FakeVectorStore,
+        source_db_path=src_db,
+        source_qdrant_path=src_qdrant,
+        settings_loader=lambda: make_dry_run_settings(src_db),
+    )
+
+    after_hash = hashlib.sha256(src_db.read_bytes()).hexdigest()
+    assert before_hash == after_hash
+    assert report["db_isolation_status"] == "isolated_snapshot"
+    assert report["migration_version_before"] == "0009_unique_active_ticket"
+    assert report["migration_version_after"] == "0009_unique_active_ticket"
+
+
+def test_phase622_qdrant_isolation(tmp_path: Path):
+    """Test C: original Qdrant directory is untouched and vector store receives the temporary copy."""
+    src_db, src_qdrant = _create_isolated_source_fixtures(tmp_path / "src")
+    marker_file = src_qdrant / "collection" / "dmax_corpus" / "storage.sqlite"
+    before_bytes = marker_file.read_bytes()
+
+    observed_paths: list[Path] = []
+
+    def vs_factory(*, path, collection_name="dmax_corpus"):
+        p = Path(path)
+        observed_paths.append(p)
+        assert (p / "collection" / "dmax_corpus" / "storage.sqlite").read_bytes() == before_bytes
+        return _FakeVectorStore(path=p, collection_name=collection_name)
+
+    from eval.india_store.mocks import make_dry_run_settings
+
+    report, _ = run_evaluation(
+        dry_run=False,
+        limit=1,
+        history_dir=tmp_path / "out",
+        llm_provider=_FakeLiveProvider(),
+        rate_limiter=RateLimiter(min_interval_seconds=0.0, enabled=False),
+        embedder_factory=_FakeEmbedder,
+        vector_store_factory=vs_factory,
+        source_db_path=src_db,
+        source_qdrant_path=src_qdrant,
+        settings_loader=lambda: make_dry_run_settings(src_db),
+    )
+
+    assert len(observed_paths) == 1
+    assert observed_paths[0].resolve() != src_qdrant.resolve()
+    assert marker_file.read_bytes() == before_bytes
+    assert report["qdrant_isolation_status"] == "isolated_copy"
+
+
+def test_phase622_configuration_ordering_and_no_stale_cache(tmp_path: Path):
+    """Test D: temporary paths are configured before create_app even if cached Settings had production paths."""
+    src_db, src_qdrant = _create_isolated_source_fixtures(tmp_path / "src")
+    from eval.india_store.mocks import make_dry_run_settings
+
+    stale_prod_settings = make_dry_run_settings(
+        src_db,
+        QDRANT_PATH=str(src_qdrant),
+    )
+
+    seen_app_configs: list[tuple[str, str]] = []
+    from app.main import create_app as real_create_app
+
+    def spy_create_app(*, settings=None, llm_provider=None, rag_pipeline=None):
+        seen_app_configs.append((settings.DATABASE_URL, settings.QDRANT_PATH))
+        return real_create_app(settings=settings, llm_provider=llm_provider, rag_pipeline=rag_pipeline)
+
+    with patch("eval.india_store.runner.create_app", side_effect=spy_create_app):
+        run_evaluation(
+            dry_run=False,
+            limit=1,
+            history_dir=tmp_path / "out",
+            llm_provider=_FakeLiveProvider(),
+            rate_limiter=RateLimiter(min_interval_seconds=0.0, enabled=False),
+            embedder_factory=_FakeEmbedder,
+            vector_store_factory=_FakeVectorStore,
+            source_db_path=src_db,
+            source_qdrant_path=src_qdrant,
+            settings_loader=lambda: stale_prod_settings,
+        )
+
+    assert len(seen_app_configs) == 1
+    db_url_used, qdrant_used = seen_app_configs[0]
+    assert src_db.as_posix() not in db_url_used
+    assert str(src_qdrant) != qdrant_used
+
+
+def test_phase622_no_context_abort_guard(tmp_path: Path, capsys):
+    """Test E: live mode aborts immediately on no_context fallback without grading the case."""
+    from eval.india_store.mocks import make_dry_run_rag_pipeline, make_dry_run_settings
+
+    src_db, src_qdrant = _create_isolated_source_fixtures(tmp_path / "src")
+    broken_rag = make_dry_run_rag_pipeline()  # embedder=None, vector_store=None -> rag_unavailable
+
+    out_dir = tmp_path / "out"
+    with (
+        patch("app.config.get_settings", return_value=make_dry_run_settings(src_db, QDRANT_PATH=str(src_qdrant))),
+        patch("app.llm.gemini.GeminiProvider", return_value=_FakeLiveProvider()),
+        patch("eval.india_store.runner._snapshot_sqlite_db", return_value=("0009_unique_active_ticket", "0009_unique_active_ticket")),
+        patch("eval.india_store.runner._snapshot_qdrant_dir", return_value=None),
+        patch("eval.india_store.runner.run_evaluation", wraps=run_evaluation) as _,
+    ):
+        report, out_path = run_evaluation(
+            dry_run=False,
+            limit=3,
+            history_dir=out_dir,
+            llm_provider=_FakeLiveProvider(),
+            rag_pipeline=broken_rag,
+            rate_limiter=RateLimiter(min_interval_seconds=0.0, enabled=False),
+            source_db_path=src_db,
+            source_qdrant_path=src_qdrant,
+            settings_loader=lambda: make_dry_run_settings(src_db, QDRANT_PATH=str(src_qdrant)),
+        )
+
+    assert report["run_valid"] is False
+    assert report["partial_run"] is True
+    assert report["not_evaluated_cases"] == 1
+    assert report["not_run_cases"] == 2
+    assert report["executed_cases"] == 0
+    assert [r["status"] for r in report["results"]] == ["NOT_EVALUATED", "NOT_RUN", "NOT_RUN"]
+    assert report["results"][0]["grading_status"] == "NOT_EVALUATED"
+    assert report["results"][0]["rag_mode"] == "no_context"
+    assert out_path.exists()
+
+    # Verify CLI main() prints abort message and returns non-zero exit code
+    with patch("eval.india_store.runner.run_evaluation", return_value=(report, out_path)):
+        rc = main(["--live", "--limit", "3", "--output-dir", str(out_dir)])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert "LIVE EVALUATION ABORTED: RAG unavailable; no_context execution is prohibited." in captured.err
+
+
+def test_phase622_metadata_integrity(tmp_path: Path):
+    """Test G: verify all required run-level and per-case metadata fields and zero secret persistence."""
+    src_db, src_qdrant = _create_isolated_source_fixtures(tmp_path / "src")
+    from eval.india_store.mocks import make_dry_run_settings
+
+    report, out_path = run_evaluation(
+        dry_run=False,
+        limit=1,
+        history_dir=tmp_path / "out",
+        llm_provider=_FakeLiveProvider(),
+        rate_limiter=RateLimiter(min_interval_seconds=0.0, enabled=False),
+        embedder_factory=_FakeEmbedder,
+        vector_store_factory=_FakeVectorStore,
+        source_db_path=src_db,
+        source_qdrant_path=src_qdrant,
+        settings_loader=lambda: make_dry_run_settings(src_db),
+    )
+
+    for key in (
+        "run_id",
+        "timestamp",
+        "git_commit",
+        "model",
+        "prompt_version",
+        "prompt_hash",
+        "dataset_path",
+        "total_cases",
+        "execution_mode",
+        "db_isolation_status",
+        "qdrant_isolation_status",
+        "migration_version_before",
+        "migration_version_after",
+        "termination_reason",
+        "run_valid",
+    ):
+        assert key in report, f"Missing run-level metadata field: {key}"
+
+    assert report["model"] == "gemini-2.5-flash-lite"
+    assert report["prompt_version"] == "support_v10.md"
+    assert len(report["prompt_hash"]) == 16
+    assert report["total_cases"] == 30
+    assert report["run_valid"] is True
+
+    raw_text = out_path.read_text(encoding="utf-8")
+    assert "AQ.DRYRUN_DUMMY_KEY" not in raw_text
+    assert "dry-run-session-secret" not in raw_text

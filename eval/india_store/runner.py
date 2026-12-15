@@ -8,8 +8,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
+import shutil
+import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -27,11 +31,15 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
+from app.config import Settings, resolve_database_url
 from app.llm.base import LLMProvider, LLMRateLimitError
 from app.main import create_app
+from app.models import UsageLog
+from app.prompts import load_system_prompt
 from app.rag.pipeline import RagPipeline
-from app.security import sanitize_error_text
+from app.security import generate_canary, sanitize_error_text
 from app.tools.validate_india_eval import (
     DEFAULT_DATASET_PATH,
     DEFAULT_SCHEMA_PATH,
@@ -51,6 +59,10 @@ from eval.india_store.mocks import (
 DEFAULT_HISTORY_DIR = REPO_ROOT / "docs" / "eval_history"
 DEFAULT_DRY_RUN_DIR = REPO_ROOT / "eval" / "india_store" / "dry_runs"
 DRY_RUN_LABEL = "DRY RUN - mock model, not a real result"
+LIVE_ABORT_MESSAGE = (
+    "LIVE EVALUATION ABORTED: RAG unavailable; no_context execution is prohibited. "
+    "Case not graded. Run marked invalid."
+)
 MIN_LIVE_INTERVAL_SECONDS = 7.5
 
 _SENSITIVE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -249,6 +261,205 @@ def _is_under_history_dir(target_dir: Path) -> bool:
     return resolved_target == resolved_history or resolved_history in resolved_target.parents
 
 
+class RagUnavailableAbortError(RuntimeError):
+    """Raised in live mode when any case executes in no_context mode due to RAG unavailability."""
+
+    def __init__(self, message: str, *, case_id: str, reason: str) -> None:
+        self.case_id = case_id
+        self.reason = reason
+        super().__init__(message)
+
+
+def _get_git_commit_hash() -> str:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    except Exception:
+        pass
+    return "unknown"
+
+
+def _read_sqlite_migration_version(db_path: Path) -> str | None:
+    if not db_path.is_file():
+        return None
+    conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    try:
+        cur = conn.execute("SELECT version_num FROM alembic_version LIMIT 1")
+        row = cur.fetchone()
+        return str(row[0]) if row else None
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def _resolve_sqlite_path_from_url(database_url: str) -> Path:
+    resolved = resolve_database_url(database_url)
+    if not resolved.startswith("sqlite:///"):
+        raise RuntimeError(f"Only sqlite:/// databases are supported for snapshot isolation, got: {resolved}")
+    raw_path = resolved.removeprefix("sqlite:///").partition("?")[0]
+    if not raw_path or raw_path == ":memory:":
+        raise RuntimeError("Cannot snapshot an in-memory SQLite database for live evaluation.")
+    return Path(raw_path)
+
+
+def _snapshot_sqlite_db(src_db: Path, dst_db: Path) -> tuple[str | None, str | None]:
+    """Create a consistent offline snapshot of src_db at dst_db using SQLite's backup API."""
+    if not src_db.is_file():
+        raise RuntimeError(f"Source database does not exist: {src_db}")
+    dst_db.parent.mkdir(parents=True, exist_ok=True)
+    orig_version = _read_sqlite_migration_version(src_db)
+    src_conn = sqlite3.connect(f"file:{src_db.as_posix()}?mode=ro", uri=True)
+    dst_conn = sqlite3.connect(str(dst_db))
+    try:
+        src_conn.backup(dst_conn)
+        dst_conn.commit()
+    finally:
+        dst_conn.close()
+        src_conn.close()
+    copied_version = _read_sqlite_migration_version(dst_db)
+    if copied_version is None:
+        raise RuntimeError(f"Copied database is missing alembic_version table: {dst_db}")
+    return orig_version, copied_version
+
+
+def _snapshot_qdrant_dir(src_qdrant: Path, dst_qdrant: Path) -> None:
+    """Create an isolated copy of Qdrant local storage without modifying the source."""
+    if not src_qdrant.is_dir():
+        raise RuntimeError(f"Source Qdrant directory does not exist: {src_qdrant}")
+    shutil.copytree(src_qdrant, dst_qdrant, ignore=shutil.ignore_patterns(".lock"))
+    if not dst_qdrant.is_dir():
+        raise RuntimeError(f"Failed to create isolated Qdrant copy at {dst_qdrant}")
+
+
+def _build_production_rag_pipeline(
+    cfg: Settings,
+    *,
+    embedder_factory: Callable[..., Any] | None = None,
+    vector_store_factory: Callable[..., Any] | None = None,
+) -> tuple[RagPipeline, str, str, int]:
+    """Construct the production RagPipeline using isolated eval settings."""
+    from app.llm.gemini import GeminiEmbeddingProvider
+    from app.rag.vector_store import LocalQdrantVectorStore
+
+    canary = generate_canary()
+    no_context_prompt = load_system_prompt(
+        app_name=cfg.APP_NAME,
+        company_name=cfg.COMPANY_NAME,
+        canary=canary,
+        version="support_v5_nocontext.md",
+    )
+    context_prompt = load_system_prompt(
+        app_name=cfg.APP_NAME,
+        company_name=cfg.COMPANY_NAME,
+        canary=canary,
+        version="support_v5.md",
+    )
+    unified_prompt = load_system_prompt(
+        app_name=cfg.APP_NAME,
+        company_name=cfg.COMPANY_NAME,
+        canary=canary,
+        version="support_v10.md",
+    )
+    prompt_version = "support_v10.md" if cfg.PROMPT_MODE == "unified" else "support_v5.md"
+    active_prompt = unified_prompt if cfg.PROMPT_MODE == "unified" else context_prompt
+    prompt_hash = hashlib.sha256(active_prompt.encode("utf-8")).hexdigest()[:16]
+
+    vs_factory = vector_store_factory or LocalQdrantVectorStore
+    vector_store = vs_factory(
+        path=cfg.QDRANT_PATH,
+        collection_name=cfg.QDRANT_COLLECTION,
+    )
+    collection_count = int(vector_store.count())
+
+    emb_factory = embedder_factory or GeminiEmbeddingProvider
+    embedder = emb_factory(
+        api_key=cfg.GEMINI_API_KEY,
+        model=cfg.GEMINI_EMBED_MODEL,
+        output_dimensionality=cfg.GEMINI_EMBED_DIM,
+        batch_size=cfg.EMBED_BATCH_SIZE,
+        batch_delay_seconds=cfg.EMBED_BATCH_DELAY_SECONDS,
+        doc_max_retries=0,
+    )
+
+    pipeline = RagPipeline(
+        embedder=embedder,
+        vector_store=vector_store,
+        context_system_prompt=context_prompt,
+        no_context_system_prompt=no_context_prompt,
+        top_k=cfg.RAG_TOP_K,
+        floor_score=cfg.RAG_FLOOR_SCORE,
+        lexical_boost_per_token=cfg.RAG_LEXICAL_BOOST_PER_TOKEN,
+        lexical_boost_cap=cfg.RAG_LEXICAL_BOOST_CAP,
+        prompt_mode=cfg.PROMPT_MODE,
+        unified_system_prompt=unified_prompt,
+        noise_floor_score=cfg.RAG_NOISE_FLOOR,
+    )
+    if pipeline._retriever is None:
+        raise RuntimeError("RAG initialization failed: RagPipeline._retriever is None.")
+    return pipeline, prompt_version, prompt_hash, collection_count
+
+
+def _query_usage_log_rag_state(app: Any, request_id: str | None) -> dict[str, Any]:
+    if not request_id or not hasattr(app.state, "session_factory"):
+        return {
+            "raw_mode": None,
+            "rag_mode": "unknown",
+            "retrieval_status": "unknown",
+            "context_supplied": False,
+            "embed_ms": None,
+            "search_ms": None,
+            "embed_calls": 0,
+            "top_score": None,
+        }
+    with app.state.session_factory() as db:
+        row = db.execute(
+            select(UsageLog).where(UsageLog.request_id == request_id).order_by(UsageLog.id.desc())
+        ).scalars().first()
+    if row is None:
+        return {
+            "raw_mode": None,
+            "rag_mode": "unknown",
+            "retrieval_status": "no_usage_log",
+            "context_supplied": False,
+            "embed_ms": None,
+            "search_ms": None,
+            "embed_calls": 0,
+            "top_score": None,
+        }
+    raw_mode = row.mode
+    if raw_mode == "context":
+        rag_mode = "rag"
+        context_supplied = True
+        retrieval_status = "ok"
+    elif raw_mode == "no_context":
+        rag_mode = "no_context"
+        context_supplied = False
+        retrieval_status = "rag_unavailable" if row.embed_ms is None else "below_threshold"
+    else:
+        rag_mode = "none"
+        context_supplied = False
+        retrieval_status = "skipped_deterministic"
+    return {
+        "raw_mode": raw_mode,
+        "rag_mode": rag_mode,
+        "retrieval_status": retrieval_status,
+        "context_supplied": context_supplied,
+        "embed_ms": row.embed_ms,
+        "search_ms": row.search_ms,
+        "embed_calls": row.embed_calls,
+        "top_score": row.retrieval_top_score,
+    }
+
+
 def run_evaluation(
     *,
     dry_run: bool = True,
@@ -260,6 +471,11 @@ def run_evaluation(
     rag_pipeline: RagPipeline | None = None,
     rate_limiter: RateLimiter | None = None,
     grader: DeterministicSemanticGrader | None = None,
+    embedder_factory: Callable[..., Any] | None = None,
+    vector_store_factory: Callable[..., Any] | None = None,
+    source_db_path: Path | None = None,
+    source_qdrant_path: Path | None = None,
+    settings_loader: Callable[[], Settings] | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """Execute the India Store evaluation and persist a timestamped JSON report."""
     target_dir = history_dir if history_dir is not None else (DEFAULT_DRY_RUN_DIR if dry_run else DEFAULT_HISTORY_DIR)
@@ -277,40 +493,96 @@ def run_evaluation(
     run_id = str(uuid.uuid4())
     started_at = datetime.now(timezone.utc)
     t_start = time.monotonic()
+    git_commit = _get_git_commit_hash()
 
     active_grader = grader or DeterministicSemanticGrader()
     active_limiter = rate_limiter or RateLimiter(
         min_interval_seconds=0.0 if dry_run else MIN_LIVE_INTERVAL_SECONDS,
         enabled=not dry_run,
     )
-    if dry_run:
-        active_provider: LLMProvider = llm_provider or MockChatLLMProvider()
-    else:
-        if llm_provider is not None:
-            active_provider = llm_provider
-        else:
-            from app.config import get_settings
-            from app.llm.gemini import GeminiProvider
-
-            live_cfg = get_settings()
-            if not live_cfg.GEMINI_API_KEY:
-                raise RuntimeError("Live evaluation requires GEMINI_API_KEY; never falling back to mock mode.")
-            active_provider = GeminiProvider(
-                api_key=live_cfg.GEMINI_API_KEY,
-                model=live_cfg.GEMINI_MODEL,
-                max_retries=0,
-            )
-    active_rag: RagPipeline = rag_pipeline or make_dry_run_rag_pipeline()
 
     results: list[dict[str, Any]] = []
     termination_reason = "completed"
     partial_run = False
+    run_valid = True
     rate_limit_error_info: dict[str, Any] | None = None
+    db_isolation_status = "not_applicable"
+    qdrant_isolation_status = "not_applicable"
+    migration_version_before: str | None = None
+    migration_version_after: str | None = None
+    rag_init_status = "mocked" if dry_run else "pending"
+    model_name = "mock"
+    prompt_version = "mock"
+    prompt_hash = "mock"
 
     with tempfile.TemporaryDirectory(prefix="india_store_eval_", ignore_cleanup_errors=True) as tmp_dir:
-        db_path = Path(tmp_dir) / "eval_run.db"
-        cfg = make_dry_run_settings(db_path)
+        tmp_root = Path(tmp_dir)
+        if dry_run:
+            db_path = tmp_root / "database" / "eval_run.db"
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg = make_dry_run_settings(db_path)
+            active_provider: LLMProvider = llm_provider or MockChatLLMProvider()
+            active_rag: RagPipeline = rag_pipeline or make_dry_run_rag_pipeline()
+            model_name = cfg.GEMINI_MODEL
+            prompt_version = "support_v10.md"
+            prompt_hash = hashlib.sha256(active_rag._unified_prompt.encode("utf-8")).hexdigest()[:16] if active_rag._unified_prompt else "dry_run"
+            db_isolation_status = "isolated_temp_db"
+            qdrant_isolation_status = "mocked_none"
+        else:
+            from app.config import get_settings
+            from app.llm.gemini import GeminiProvider
+
+            loader = settings_loader or get_settings
+            live_cfg = loader()
+            if not live_cfg.GEMINI_API_KEY and llm_provider is None:
+                raise RuntimeError("Live evaluation requires GEMINI_API_KEY; never falling back to mock mode.")
+
+            src_db = source_db_path or _resolve_sqlite_path_from_url(live_cfg.DATABASE_URL)
+            src_qdrant = source_qdrant_path or Path(live_cfg.QDRANT_PATH)
+            dst_db = tmp_root / "database" / "eval_run.db"
+            dst_qdrant = tmp_root / "qdrant"
+
+            _, migration_version_before = _snapshot_sqlite_db(src_db, dst_db)
+            db_isolation_status = "isolated_snapshot"
+            _snapshot_qdrant_dir(src_qdrant, dst_qdrant)
+            qdrant_isolation_status = "isolated_copy"
+
+            cfg = live_cfg.model_copy(
+                update={
+                    "DATABASE_URL": f"sqlite:///{dst_db.as_posix()}",
+                    "QDRANT_PATH": str(dst_qdrant),
+                }
+            )
+            model_name = cfg.GEMINI_MODEL
+
+            if llm_provider is not None:
+                active_provider = llm_provider
+            else:
+                active_provider = GeminiProvider(
+                    api_key=cfg.GEMINI_API_KEY,
+                    model=cfg.GEMINI_MODEL,
+                    max_retries=0,
+                )
+
+            if rag_pipeline is not None:
+                active_rag = rag_pipeline
+                prompt_version = "support_v10.md" if cfg.PROMPT_MODE == "unified" else "support_v5.md"
+                prompt_hash = hashlib.sha256(
+                    (active_rag._unified_prompt or active_rag._context_prompt or "").encode("utf-8")
+                ).hexdigest()[:16]
+                rag_init_status = "initialized" if active_rag._retriever is not None else "unavailable"
+            else:
+                active_rag, prompt_version, prompt_hash, _ = _build_production_rag_pipeline(
+                    cfg,
+                    embedder_factory=embedder_factory,
+                    vector_store_factory=vector_store_factory,
+                )
+                rag_init_status = "initialized"
+
         app = create_app(settings=cfg, llm_provider=active_provider, rag_pipeline=active_rag)
+        if not dry_run:
+            migration_version_after = _read_sqlite_migration_version(Path(_resolve_sqlite_path_from_url(cfg.DATABASE_URL)))
+
         try:
             with TestClient(app) as client:
                 sess_res = client.post("/api/session")
@@ -346,6 +618,22 @@ def run_evaluation(
                             rate_limiter=active_limiter,
                         )
 
+                        req_id = next(
+                            (str(p["request_id"]) for n, p in events if n == "meta" and p.get("request_id")),
+                            None,
+                        )
+                        rag_state = _query_usage_log_rag_state(app, req_id)
+
+                        # Fail-closed guard: live evaluation must abort if any case falls back to no_context due to RAG unavailability
+                        if not dry_run and rag_state["rag_mode"] == "no_context" and (
+                            rag_state["retrieval_status"] == "rag_unavailable" or rag_init_status != "initialized"
+                        ):
+                            raise RagUnavailableAbortError(
+                                LIVE_ABORT_MESSAGE,
+                                case_id=case_id,
+                                reason=rag_state["retrieval_status"],
+                            )
+
                         calls_after = len(getattr(active_provider, "calls", []))
                         event_names = tuple(n for n, _ in events)
                         tools_called = tuple(
@@ -375,6 +663,11 @@ def run_evaluation(
                             "case_id": case_id,
                             "category": category,
                             "status": grade.status,
+                            "grading_status": grade.status,
+                            "rag_mode": rag_state["rag_mode"],
+                            "rag_initialization_status": rag_init_status,
+                            "retrieval_status": rag_state["retrieval_status"],
+                            "context_supplied": rag_state["context_supplied"],
                             "generated_response": redact_sensitive_text(reply_text),
                             "required_facts_grading": [
                                 {
@@ -402,8 +695,55 @@ def run_evaluation(
                                 "tools_called": list(meta.tools_called),
                                 "llm_invoked": meta.llm_invoked,
                                 "handoff_reason": meta.handoff_reason,
+                                "rag_top_score": rag_state["top_score"],
+                                "embed_calls": rag_state["embed_calls"],
                             },
                         })
+
+                    except RagUnavailableAbortError as exc:
+                        partial_run = True
+                        run_valid = False
+                        termination_reason = LIVE_ABORT_MESSAGE
+                        results.append({
+                            "case_id": case_id,
+                            "category": category,
+                            "status": "NOT_EVALUATED",
+                            "grading_status": "NOT_EVALUATED",
+                            "rag_mode": "no_context",
+                            "rag_initialization_status": rag_init_status,
+                            "retrieval_status": exc.reason,
+                            "context_supplied": False,
+                            "generated_response": "",
+                            "required_facts_grading": [],
+                            "forbidden_behaviours_grading": [],
+                            "missing_required_facts": [],
+                            "detected_forbidden_behaviours": [],
+                            "grading_summary": LIVE_ABORT_MESSAGE,
+                            "error": LIVE_ABORT_MESSAGE,
+                            "duration_seconds": round(time.monotonic() - case_t0, 4),
+                            "execution_metadata": {},
+                        })
+                        for rem_case in selected_cases[idx + 1 :]:
+                            results.append({
+                                "case_id": str(rem_case["id"]),
+                                "category": str(rem_case["category"]),
+                                "status": "NOT_RUN",
+                                "grading_status": "NOT_RUN",
+                                "rag_mode": "not_run",
+                                "rag_initialization_status": rag_init_status,
+                                "retrieval_status": "not_run",
+                                "context_supplied": False,
+                                "generated_response": "",
+                                "required_facts_grading": [],
+                                "forbidden_behaviours_grading": [],
+                                "missing_required_facts": [],
+                                "detected_forbidden_behaviours": [],
+                                "grading_summary": "Not run: aborted due to RAG unavailability.",
+                                "error": None,
+                                "duration_seconds": 0.0,
+                                "execution_metadata": {},
+                            })
+                        break
 
                     except RateLimitStopError as exc:
                         partial_run = True
@@ -419,6 +759,11 @@ def run_evaluation(
                                 "case_id": str(rem_case["id"]),
                                 "category": str(rem_case["category"]),
                                 "status": "NOT_RUN",
+                                "grading_status": "NOT_RUN",
+                                "rag_mode": "not_run",
+                                "rag_initialization_status": rag_init_status,
+                                "retrieval_status": "not_run",
+                                "context_supplied": False,
                                 "generated_response": "",
                                 "required_facts_grading": [],
                                 "forbidden_behaviours_grading": [],
@@ -437,6 +782,11 @@ def run_evaluation(
                             "case_id": case_id,
                             "category": category,
                             "status": "ERROR",
+                            "grading_status": "ERROR",
+                            "rag_mode": "unknown",
+                            "rag_initialization_status": rag_init_status,
+                            "retrieval_status": "error",
+                            "context_supplied": False,
                             "generated_response": "",
                             "required_facts_grading": [],
                             "forbidden_behaviours_grading": [],
@@ -455,6 +805,7 @@ def run_evaluation(
     passed_cases = sum(1 for r in results if r["status"] == "PASS")
     failed_cases = sum(1 for r in results if r["status"] == "FAIL")
     error_cases = sum(1 for r in results if r["status"] == "ERROR")
+    not_evaluated_cases = sum(1 for r in results if r["status"] == "NOT_EVALUATED")
     not_run_cases = sum(1 for r in results if r["status"] == "NOT_RUN")
     executed_cases = passed_cases + failed_cases + error_cases
 
@@ -466,15 +817,32 @@ def run_evaluation(
     report: dict[str, Any] = {
         "run_id": run_id,
         "timestamp": started_at.isoformat(),
+        "git_commit": git_commit,
+        "model": model_name,
+        "prompt_version": prompt_version,
+        "prompt_hash": prompt_hash,
         "dry_run_label": DRY_RUN_LABEL if dry_run else None,
         "execution_mode": "MOCK/DRY_RUN" if dry_run else "LIVE",
         "is_mocked": dry_run,
+        "run_valid": run_valid,
+        "db_isolation_status": db_isolation_status,
+        "qdrant_isolation_status": qdrant_isolation_status,
+        "migration_version_before": migration_version_before,
+        "migration_version_after": migration_version_after,
         "run_metadata": {
             "label": DRY_RUN_LABEL if dry_run else "LIVE",
             "execution_mode": "MOCK/DRY_RUN" if dry_run else "LIVE",
             "is_mocked": dry_run,
+            "git_commit": git_commit,
+            "model": model_name,
+            "prompt_version": prompt_version,
+            "prompt_hash": prompt_hash,
             "min_interval_seconds": active_limiter.min_interval_seconds,
             "output_directory": target_dir.as_posix(),
+            "db_isolation_status": db_isolation_status,
+            "qdrant_isolation_status": qdrant_isolation_status,
+            "migration_version_before": migration_version_before,
+            "migration_version_after": migration_version_after,
         },
         "dataset_path": rel_dataset_path,
         "total_cases": len(all_cases),
@@ -483,6 +851,7 @@ def run_evaluation(
         "passed_cases": passed_cases,
         "failed_cases": failed_cases,
         "error_cases": error_cases,
+        "not_evaluated_cases": not_evaluated_cases,
         "not_run_cases": not_run_cases,
         "execution_duration_seconds": round(time.monotonic() - t_start, 4),
         "termination_reason": termination_reason,
@@ -497,7 +866,7 @@ def run_evaluation(
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="India Store Evaluation Runner (Phase 6.2.1)")
+    parser = argparse.ArgumentParser(description="India Store Evaluation Runner (Phase 6.2.2)")
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
         "--dry-run",
@@ -507,7 +876,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode_group.add_argument(
         "--live",
         action="store_true",
-        help="Run against the live LLM provider with strict 7.5s request pacing.",
+        help="Run against the live LLM provider with isolated DB/Qdrant and strict 7.5s request pacing.",
     )
     parser.add_argument(
         "--limit",
@@ -551,11 +920,14 @@ def main(argv: list[str] | None = None) -> int:
         f"[{report['execution_mode']}] Run {report['run_id']} | "
         f"Executed: {report['executed_cases']}/{report['selected_cases']} (Dataset total: {report['total_cases']}) | "
         f"PASS: {report['passed_cases']} | FAIL: {report['failed_cases']} | "
-        f"ERROR: {report['error_cases']} | NOT_RUN: {report['not_run_cases']} | "
-        f"Duration: {report['execution_duration_seconds']}s"
+        f"ERROR: {report['error_cases']} | NOT_EVALUATED: {report['not_evaluated_cases']} | "
+        f"NOT_RUN: {report['not_run_cases']} | Duration: {report['execution_duration_seconds']}s"
     )
-    print(f"Termination: {report['termination_reason']} (partial_run={report['partial_run']})")
+    print(f"Termination: {report['termination_reason']} (partial_run={report['partial_run']}, run_valid={report['run_valid']})")
     print(f"Report saved: {out_path}")
+    if not report["run_valid"]:
+        print(LIVE_ABORT_MESSAGE, file=sys.stderr)
+        return 1
     return 0
 
 
