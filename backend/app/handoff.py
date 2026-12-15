@@ -203,7 +203,8 @@ def evaluate_handoff(
             )
 
     if (
-        len(prior_outcomes) >= 2
+        order_id is None
+        and len(prior_outcomes) >= 2
         and prior_outcomes[-1] in ("refused", "clarified")
         and prior_outcomes[-2] in ("refused", "clarified")
     ):
