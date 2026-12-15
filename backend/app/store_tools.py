@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.latency import get_latency_tracker
 from app.llm.base import ToolCallRequest, ToolSpec
 from app.models import Order, OrderItem, OrderVerification, PendingAction, Product, Ticket
 from app.security import issue_action_token, redact_pii
@@ -580,6 +581,8 @@ async def execute_tool_call(
 ) -> ToolExecutionOutcome:
     """Validate and execute one allowlisted tool call under a 5s timeout, logging safely without PINs/PII."""
     t0 = time.perf_counter()
+    tracker = get_latency_tracker()
+    tool_idx = tracker.next_tool_index() if tracker is not None else None
     try:
         outcome = await asyncio.wait_for(
             asyncio.to_thread(
@@ -592,15 +595,45 @@ async def execute_tool_call(
             timeout=timeout_seconds,
         )
     except asyncio.TimeoutError:
-        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        elapsed_float_ms = (time.perf_counter() - t0) * 1000.0
+        elapsed_ms = int(elapsed_float_ms)
+        if tracker is not None:
+            tracker.record_stage(
+                stage="tool_execution",
+                duration_ms=elapsed_float_ms,
+                status="failure",
+                error_category="tool_timeout",
+                invocation_index=tool_idx,
+            )
         logger.warning("Tool call timed out: name=%s duration_ms=%d", call.name, elapsed_ms)
         return ToolExecutionOutcome(
             response=_wrap_untrusted({"error": "Tool execution timed out."})
         )
+    except Exception:
+        elapsed_float_ms = (time.perf_counter() - t0) * 1000.0
+        if tracker is not None:
+            tracker.record_stage(
+                stage="tool_execution",
+                duration_ms=elapsed_float_ms,
+                status="failure",
+                error_category="tool_error",
+                invocation_index=tool_idx,
+            )
+        raise
 
-    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    elapsed_float_ms = (time.perf_counter() - t0) * 1000.0
+    elapsed_ms = int(elapsed_float_ms)
     # Log tool execution metadata without PINs, raw summaries, or personal text
     untrusted = outcome.response.get("untrusted_data", {})
+    if tracker is not None:
+        has_tool_error = isinstance(untrusted, dict) and "error" in untrusted
+        tracker.record_stage(
+            stage="tool_execution",
+            duration_ms=elapsed_float_ms,
+            status="failure" if has_tool_error else "success",
+            error_category="tool_error" if has_tool_error else None,
+            invocation_index=tool_idx,
+        )
     safe_arg_keys = sorted(call.args.keys()) if isinstance(call.args, dict) else []
     safe_status = (
         untrusted.get("status")

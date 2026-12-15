@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from app.auth import require_active_session
 from app.handoff import DEFAULT_SAFETY_GUIDANCE, evaluate_handoff
+from app.latency import LatencyTracker, reset_latency_tracker, set_latency_tracker
 from app.llm.base import (
     ChatMessage,
     LLMAuthError,
@@ -189,6 +190,31 @@ def _extract_safety_guidance_from_rag(rag_result: PipelineResult | None) -> str:
 
 @router.post("/api/chat")
 async def chat(request: Request, body: ChatRequest):
+    tracker = LatencyTracker()
+    tracker_token = set_latency_tracker(tracker)
+    delegated_to_stream = False
+    early_status = "success"
+    early_error_cat: str | None = None
+    try:
+        response, delegated_to_stream, early_status, early_error_cat = await _chat_impl(
+            request, body, tracker
+        )
+        return response
+    except HTTPException as exc:
+        early_status = "failure"
+        early_error_cat = "auth_error" if exc.status_code == 401 else "http_error"
+        raise
+    except Exception:
+        early_status = "failure"
+        early_error_cat = "internal_error"
+        raise
+    finally:
+        reset_latency_tracker(tracker_token)
+        if not delegated_to_stream:
+            tracker.flush(status=early_status, error_category=early_error_cat)
+
+
+async def _chat_impl(request: Request, body: ChatRequest, tracker: LatencyTracker):
     settings = request.app.state.settings
     session_factory = request.app.state.session_factory
     traffic = request.app.state.traffic
@@ -215,9 +241,14 @@ async def chat(request: Request, body: ChatRequest):
                 )
             )
             db.commit()
-        return _rate_limit_response(
-            "You are sending messages too quickly. Please wait a moment and try again.",
-            retry_sess,
+        return (
+            _rate_limit_response(
+                "You are sending messages too quickly. Please wait a moment and try again.",
+                retry_sess,
+            ),
+            False,
+            "failure",
+            "rate_limit",
         )
 
     allowed_ip, retry_ip = traffic.ip_limiter.allow(client_ip)
@@ -233,9 +264,14 @@ async def chat(request: Request, body: ChatRequest):
                 )
             )
             db.commit()
-        return _rate_limit_response(
-            "Too many requests from your network. Please wait a moment and try again.",
-            retry_ip,
+        return (
+            _rate_limit_response(
+                "Too many requests from your network. Please wait a moment and try again.",
+                retry_ip,
+            ),
+            False,
+            "failure",
+            "rate_limit",
         )
 
     # 3. Idempotency check (duplicate client_message_id returns stored result)
@@ -262,32 +298,47 @@ async def chat(request: Request, body: ChatRequest):
             conv_id = existing_user_msg.conversation_id
 
             async def replay_stream() -> AsyncIterator[str]:
-                yield _sse_event(
-                    "meta",
-                    {"conversation_id": conv_id, "request_id": req_id, "cached": True},
-                )
-                if assistant_reply is not None and assistant_reply.content:
-                    yield _sse_event("delta", {"text": assistant_reply.content})
-                    reply_status = assistant_reply.status
-                else:
-                    reply_status = assistant_reply.status if assistant_reply else "error"
+                stream_token = set_latency_tracker(tracker)
+                replay_err: str | None = None
+                try:
                     yield _sse_event(
-                        "error",
+                        "meta",
+                        {"conversation_id": conv_id, "request_id": req_id, "cached": True},
+                    )
+                    if assistant_reply is not None and assistant_reply.content:
+                        yield _sse_event("delta", {"text": assistant_reply.content})
+                        reply_status = assistant_reply.status
+                    else:
+                        reply_status = assistant_reply.status if assistant_reply else "error"
+                        yield _sse_event(
+                            "error",
+                            {
+                                "code": "cached_error",
+                                "message": "The previous attempt for this message failed. Please send a new message.",
+                            },
+                        )
+                    yield _sse_event(
+                        "done",
                         {
-                            "code": "cached_error",
-                            "message": "The previous attempt for this message failed. Please send a new message.",
+                            "status": reply_status,
+                            "message_id": assistant_reply.id if assistant_reply else None,
+                            "cached": True,
                         },
                     )
-                yield _sse_event(
-                    "done",
-                    {
-                        "status": reply_status,
-                        "message_id": assistant_reply.id if assistant_reply else None,
-                        "cached": True,
-                    },
-                )
+                except asyncio.CancelledError:
+                    replay_err = "client_disconnected"
+                    raise
+                except Exception:
+                    replay_err = "internal_error"
+                    raise
+                finally:
+                    reset_latency_tracker(stream_token)
+                    tracker.flush(
+                        status="failure" if replay_err else "success",
+                        error_category=replay_err,
+                    )
 
-            return StreamingResponse(replay_stream(), media_type="text/event-stream")
+            return StreamingResponse(replay_stream(), media_type="text/event-stream"), True, "success", None
 
     # 4. Session token budget
     if session_tokens_used >= settings.SESSION_TOKEN_BUDGET:
@@ -302,9 +353,14 @@ async def chat(request: Request, body: ChatRequest):
                 )
             )
             db.commit()
-        return _rate_limit_response(
-            "Session token budget reached. Please start a new session to continue.",
-            60,
+        return (
+            _rate_limit_response(
+                "Session token budget reached. Please start a new session to continue.",
+                60,
+            ),
+            False,
+            "failure",
+            "budget_exceeded",
         )
 
     # 5. Flag injection patterns (log only) & redact PII
@@ -446,129 +502,143 @@ async def chat(request: Request, body: ChatRequest):
     # 6b. Deterministic handoff path (skips LLM completely)
     if handoff_trigger is not None:
         async def handoff_stream() -> AsyncIterator[str]:
+            stream_token = set_latency_tracker(tracker)
+            handoff_err: str | None = None
             start_time = time.monotonic()
             rag_result: PipelineResult | None = None
             rag_sources = []
             embed_calls = 0
+            try:
+                yield _sse_event(
+                    "meta",
+                    {"conversation_id": conversation_id, "request_id": req_id, "cached": False},
+                )
 
-            yield _sse_event(
-                "meta",
-                {"conversation_id": conversation_id, "request_id": req_id, "cached": False},
-            )
-
-            reply_text = handoff_trigger.reply_text
-            if handoff_trigger.include_safety_retrieval:
-                if rag_pipeline is not None:
-                    if rag_pipeline.can_retrieve:
-                        embed_ticket = await traffic.embed_limiter.acquire_or_queue()
-                        if embed_ticket.allowed:
-                            if embed_ticket.queued:
-                                try:
-                                    await traffic.embed_limiter.wait_for_ticket(embed_ticket)
-                                except LimiterWaitExceeded:
-                                    rag_result = rag_pipeline.no_context_result(
-                                        fallback_reason="embed_rate_limited"
+                reply_text = handoff_trigger.reply_text
+                if handoff_trigger.include_safety_retrieval:
+                    if rag_pipeline is not None:
+                        if rag_pipeline.can_retrieve:
+                            embed_ticket = await traffic.embed_limiter.acquire_or_queue()
+                            if embed_ticket.allowed:
+                                if embed_ticket.queued:
+                                    try:
+                                        await traffic.embed_limiter.wait_for_ticket(embed_ticket)
+                                    except LimiterWaitExceeded:
+                                        rag_result = rag_pipeline.no_context_result(
+                                            fallback_reason="embed_rate_limited"
+                                        )
+                                if rag_result is None:
+                                    rag_result = await asyncio.to_thread(
+                                        rag_pipeline.prepare_context, clean_message
                                     )
-                            if rag_result is None:
-                                rag_result = await asyncio.to_thread(
-                                    rag_pipeline.prepare_context, clean_message
-                                )
+                            else:
+                                rag_result = rag_pipeline.no_context_result(fallback_reason="embed_rate_limited")
                         else:
-                            rag_result = rag_pipeline.no_context_result(fallback_reason="embed_rate_limited")
-                    else:
-                        rag_result = rag_pipeline.prepare_context(clean_message)
-                    embed_calls = rag_result.embed_calls
-                    if embed_calls > 0:
-                        traffic.daily_cap.record_extra_calls(embed_calls)
-                    rag_sources = rag_result.sources
-                safety_guidance = _extract_safety_guidance_from_rag(rag_result)
-                reply_text = f"{safety_guidance}\n\n{handoff_trigger.reply_text}"
+                            rag_result = rag_pipeline.prepare_context(clean_message)
+                        embed_calls = rag_result.embed_calls
+                        if embed_calls > 0:
+                            traffic.daily_cap.record_extra_calls(embed_calls)
+                        rag_sources = rag_result.sources
+                    safety_guidance = _extract_safety_guidance_from_rag(rag_result)
+                    reply_text = f"{safety_guidance}\n\n{handoff_trigger.reply_text}"
 
-            with session_factory() as db:
-                _, pending_sse = create_pending_ticket_action(
-                    db,
-                    session_id=session_id,
-                    session_secret=settings.SESSION_SECRET,
-                    category=handoff_trigger.category,
-                    summary=clean_message[:300],
-                    priority=handoff_trigger.priority,
-                    order_id=handoff_trigger.order_id,
-                )
-
-            yield _sse_event(
-                "handoff",
-                {"reason": handoff_trigger.reason, "ticket_category": handoff_trigger.category},
-            )
-            if pending_sse is not None:
-                yield _sse_event("pending_action", pending_sse)
-
-            yield _sse_event("delta", {"text": reply_text})
-
-            cited_nums = (
-                validate_citations(reply_text, rag_sources)
-                if rag_result is not None and rag_result.mode == "context"
-                else []
-            )
-            latency_ms = int((time.monotonic() - start_time) * 1000)
-            with session_factory() as db:
-                db.add(
-                    Message(
-                        id=assistant_msg_id,
-                        conversation_id=conversation_id,
-                        client_message_id=assistant_client_id,
-                        role="assistant",
-                        content=redact_pii(reply_text),
-                        status="complete",
-                    )
-                )
-                db.add(
-                    UsageLog(
-                        request_id=req_id,
+                with session_factory() as db:
+                    _, pending_sse = create_pending_ticket_action(
+                        db,
                         session_id=session_id,
-                        latency_ms=latency_ms,
-                        status="complete",
-                        flagged=flagged,
-                        mode=rag_result.mode if rag_result else "no_context",
-                        retrieval_top_score=rag_result.top_score if rag_result else None,
-                        retrieval_chunks=rag_result.retrieval_chunks if rag_result else None,
-                        embed_calls=embed_calls,
-                        queue_wait_ms=0,
-                        outcome="answered",
-                        user_message_id=user_msg_id,
+                        session_secret=settings.SESSION_SECRET,
+                        category=handoff_trigger.category,
+                        summary=clean_message[:300],
+                        priority=handoff_trigger.priority,
+                        order_id=handoff_trigger.order_id,
                     )
+
+                yield _sse_event(
+                    "handoff",
+                    {"reason": handoff_trigger.reason, "ticket_category": handoff_trigger.category},
                 )
-                db.commit()
+                if pending_sse is not None:
+                    yield _sse_event("pending_action", pending_sse)
 
-            if cited_nums and rag_sources:
-                cited_set = set(cited_nums)
-                cited_sources = [s for s in rag_sources if s.n in cited_set]
-                if cited_sources:
-                    yield _sse_event(
-                        "sources",
-                        {
-                            "sources": [
-                                {
-                                    "n": s.n,
-                                    "doc_id": s.doc_id,
-                                    "title": s.title,
-                                    "section": s.section,
-                                }
-                                for s in cited_sources
-                            ]
-                        },
+                yield _sse_event("delta", {"text": reply_text})
+
+                cited_nums = (
+                    validate_citations(reply_text, rag_sources)
+                    if rag_result is not None and rag_result.mode == "context"
+                    else []
+                )
+                latency_ms = int((time.monotonic() - start_time) * 1000)
+                with session_factory() as db:
+                    db.add(
+                        Message(
+                            id=assistant_msg_id,
+                            conversation_id=conversation_id,
+                            client_message_id=assistant_client_id,
+                            role="assistant",
+                            content=redact_pii(reply_text),
+                            status="complete",
+                        )
                     )
+                    db.add(
+                        UsageLog(
+                            request_id=req_id,
+                            session_id=session_id,
+                            latency_ms=latency_ms,
+                            status="complete",
+                            flagged=flagged,
+                            mode=rag_result.mode if rag_result else "no_context",
+                            retrieval_top_score=rag_result.top_score if rag_result else None,
+                            retrieval_chunks=rag_result.retrieval_chunks if rag_result else None,
+                            embed_calls=embed_calls,
+                            queue_wait_ms=0,
+                            outcome="answered",
+                            user_message_id=user_msg_id,
+                        )
+                    )
+                    db.commit()
 
-            yield _sse_event(
-                "done",
-                {
-                    "status": "complete",
-                    "message_id": assistant_msg_id,
-                    "cited": cited_nums,
-                    "usage": {"input_tokens": None, "output_tokens": None},
-                },
-            )
+                if cited_nums and rag_sources:
+                    cited_set = set(cited_nums)
+                    cited_sources = [s for s in rag_sources if s.n in cited_set]
+                    if cited_sources:
+                        yield _sse_event(
+                            "sources",
+                            {
+                                "sources": [
+                                    {
+                                        "n": s.n,
+                                        "doc_id": s.doc_id,
+                                        "title": s.title,
+                                        "section": s.section,
+                                    }
+                                    for s in cited_sources
+                                ]
+                            },
+                        )
 
-        return StreamingResponse(handoff_stream(), media_type="text/event-stream")
+                yield _sse_event(
+                    "done",
+                    {
+                        "status": "complete",
+                        "message_id": assistant_msg_id,
+                        "cited": cited_nums,
+                        "usage": {"input_tokens": None, "output_tokens": None},
+                    },
+                )
+            except asyncio.CancelledError:
+                handoff_err = "client_disconnected"
+                raise
+            except Exception:
+                handoff_err = "internal_error"
+                raise
+            finally:
+                reset_latency_tracker(stream_token)
+                tracker.flush(
+                    status="failure" if handoff_err else "success",
+                    error_category=handoff_err,
+                )
+
+        return StreamingResponse(handoff_stream(), media_type="text/event-stream"), True, "success", None
 
     # 7. Global daily cap & generation RPM limiter (for LLM path)
     allowed_daily, retry_daily = traffic.daily_cap.allow()
@@ -584,9 +654,14 @@ async def chat(request: Request, body: ChatRequest):
                 )
             )
             db.commit()
-        return _rate_limit_response(
-            "Daily service capacity reached. Please try again tomorrow.",
-            retry_daily,
+        return (
+            _rate_limit_response(
+                "Daily service capacity reached. Please try again tomorrow.",
+                retry_daily,
+            ),
+            False,
+            "failure",
+            "rate_limit",
         )
 
     gen_ticket = await traffic.gen_limiter.acquire_or_queue()
@@ -603,9 +678,14 @@ async def chat(request: Request, body: ChatRequest):
                 )
             )
             db.commit()
-        return _rate_limit_response(
-            "Our AI assistant is temporarily busy. Please try again in a moment.",
-            gen_ticket.retry_after,
+        return (
+            _rate_limit_response(
+                "Our AI assistant is temporarily busy. Please try again in a moment.",
+                gen_ticket.retry_after,
+            ),
+            False,
+            "failure",
+            "rate_limit",
         )
 
     attach_tools = should_attach_tools(
@@ -617,6 +697,8 @@ async def chat(request: Request, body: ChatRequest):
 
     async def event_stream() -> AsyncIterator[str]:
         nonlocal flagged
+        stream_token = set_latency_tracker(tracker)
+        stream_error_cat: str | None = None
         start_time = time.monotonic()
         gen_start: float | None = None
         gen_ms: int | None = None
@@ -730,76 +812,119 @@ async def chat(request: Request, body: ChatRequest):
                 async with traffic.llm_semaphore:
                     if gen_start is None:
                         gen_start = time.monotonic()
-                    stream_iter = (
-                        provider.stream_chat(active_system_prompt, round_messages, tools=round_tools)
-                        if round_tools
-                        else provider.stream_chat(active_system_prompt, round_messages)
-                    )
-                    async for chunk in stream_iter:
-                        if await request.is_disconnected() or (
-                            shutdown_event is not None and shutdown_event.is_set()
-                        ):
-                            client_disconnected = True
-                            final_status = "partial" if accumulated else "error"
-                            break
-                        if chunk.delta:
-                            safe_delta = markup_sanitizer.feed(chunk.delta)
-                            if safe_delta:
-                                safe_delta = ticket_guard.feed(safe_delta)
-                                if ticket_guard.triggered:
-                                    logger.warning(
-                                        "False ticket claim blocked: %s",
-                                        ",".join(ticket_guard.blocked_ids),
-                                    )
-                                    flagged = True
-                                    guard_triggered = True
-                                    final_status = "error"
-                                    accumulated = [SAFE_FALSE_TICKET_MESSAGE]
-                                    yield _sse_event(
-                                        "error",
-                                        {
-                                            "code": "output_blocked",
-                                            "message": SAFE_FALSE_TICKET_MESSAGE,
-                                        },
-                                    )
-                                    break
-                            if safe_delta:
-                                if ttft_ms is None:
-                                    ttft_ms = int((time.monotonic() - gen_start) * 1000)
-                                candidate_text = "".join(accumulated) + safe_delta
-                                incident = output_guard.check(candidate_text)
-                                if incident is not None:
-                                    logger.error("Output guard triggered: %s", incident)
-                                    flagged = True
-                                    guard_triggered = True
-                                    final_status = "error"
-                                    accumulated = [
-                                        f"I cannot share that information. How else can I help you with {settings.COMPANY_NAME} or general tech questions?"
-                                    ]
-                                    yield _sse_event(
-                                        "error",
-                                        {
-                                            "code": "output_blocked",
-                                            "message": accumulated[0],
-                                        },
-                                    )
-                                    break
-                                accumulated.append(safe_delta)
-                                yield _sse_event("delta", {"text": safe_delta})
+                    model_t0 = time.perf_counter()
+                    model_status = "success"
+                    model_err_cat: str | None = None
+                    try:
+                        stream_iter = (
+                            provider.stream_chat(active_system_prompt, round_messages, tools=round_tools)
+                            if round_tools
+                            else provider.stream_chat(active_system_prompt, round_messages)
+                        )
+                        async for chunk in stream_iter:
+                            if await request.is_disconnected() or (
+                                shutdown_event is not None and shutdown_event.is_set()
+                            ):
+                                client_disconnected = True
+                                final_status = "partial" if accumulated else "error"
+                                break
+                            if chunk.delta:
+                                safe_delta = markup_sanitizer.feed(chunk.delta)
+                                if safe_delta:
+                                    safe_delta = ticket_guard.feed(safe_delta)
+                                    if ticket_guard.triggered:
+                                        logger.warning(
+                                            "False ticket claim blocked: %s",
+                                            ",".join(ticket_guard.blocked_ids),
+                                        )
+                                        flagged = True
+                                        guard_triggered = True
+                                        final_status = "error"
+                                        accumulated = [SAFE_FALSE_TICKET_MESSAGE]
+                                        yield _sse_event(
+                                            "error",
+                                            {
+                                                "code": "output_blocked",
+                                                "message": SAFE_FALSE_TICKET_MESSAGE,
+                                            },
+                                        )
+                                        break
+                                if safe_delta:
+                                    if ttft_ms is None:
+                                        ttft_ms = int((time.monotonic() - gen_start) * 1000)
+                                    candidate_text = "".join(accumulated) + safe_delta
+                                    incident = output_guard.check(candidate_text)
+                                    if incident is not None:
+                                        logger.error("Output guard triggered: %s", incident)
+                                        flagged = True
+                                        guard_triggered = True
+                                        final_status = "error"
+                                        accumulated = [
+                                            f"I cannot share that information. How else can I help you with {settings.COMPANY_NAME} or general tech questions?"
+                                        ]
+                                        yield _sse_event(
+                                            "error",
+                                            {
+                                                "code": "output_blocked",
+                                                "message": accumulated[0],
+                                            },
+                                        )
+                                        break
+                                    accumulated.append(safe_delta)
+                                    yield _sse_event("delta", {"text": safe_delta})
 
-                        if getattr(chunk, "tool_calls", None):
-                            pending_tool_calls.extend(chunk.tool_calls)
+                            if getattr(chunk, "tool_calls", None):
+                                pending_tool_calls.extend(chunk.tool_calls)
 
-                        if chunk.done and chunk.usage is not None:
-                            saw_usage = True
-                            if chunk.usage.input_tokens is not None:
-                                total_in_tok += chunk.usage.input_tokens
-                            if chunk.usage.output_tokens is not None:
-                                total_out_tok += chunk.usage.output_tokens
-                            usage_info = UsageInfo(
-                                input_tokens=total_in_tok if saw_usage else None,
-                                output_tokens=total_out_tok if saw_usage else None,
-                            )
+                            if chunk.done and chunk.usage is not None:
+                                saw_usage = True
+                                if chunk.usage.input_tokens is not None:
+                                    total_in_tok += chunk.usage.input_tokens
+                                if chunk.usage.output_tokens is not None:
+                                    total_out_tok += chunk.usage.output_tokens
+                                usage_info = UsageInfo(
+                                    input_tokens=total_in_tok if saw_usage else None,
+                                    output_tokens=total_out_tok if saw_usage else None,
+                                )
+                    except asyncio.CancelledError:
+                        model_status = "failure"
+                        model_err_cat = "client_disconnected"
+                        raise
+                    except LLMAuthError:
+                        model_status = "failure"
+                        model_err_cat = "auth_error"
+                        raise
+                    except LLMRateLimitError:
+                        model_status = "failure"
+                        model_err_cat = "rate_limit"
+                        raise
+                    except LLMSafetyBlockedError:
+                        model_status = "failure"
+                        model_err_cat = "safety_blocked"
+                        raise
+                    except LLMTimeoutOrNetworkError:
+                        model_status = "failure"
+                        model_err_cat = "timeout_or_network"
+                        raise
+                    except Exception:
+                        model_status = "failure"
+                        model_err_cat = "model_error"
+                        raise
+                    finally:
+                        model_duration_ms = (time.perf_counter() - model_t0) * 1000.0
+                        if client_disconnected and model_status == "success":
+                            model_status = "failure"
+                            model_err_cat = "client_disconnected"
+                        elif guard_triggered and model_status == "success":
+                            model_status = "failure"
+                            model_err_cat = "output_blocked"
+                        tracker.record_stage(
+                            stage="model_call",
+                            duration_ms=model_duration_ms,
+                            status=model_status,
+                            error_category=model_err_cat,
+                            invocation_index=round_idx,
+                        )
 
                 if not client_disconnected and not guard_triggered:
                     tail_parts: list[str] = []
@@ -891,6 +1016,7 @@ async def chat(request: Request, body: ChatRequest):
 
         except asyncio.CancelledError:
             client_disconnected = True
+            stream_error_cat = "client_disconnected"
             if accumulated:
                 final_status = "partial"
             else:
@@ -898,6 +1024,7 @@ async def chat(request: Request, body: ChatRequest):
             raise
         except LimiterWaitExceeded:
             final_status = "error"
+            stream_error_cat = "queue_timeout"
             logger.warning("Global generation queue max wait exceeded")
             yield _sse_event(
                 "error",
@@ -908,6 +1035,7 @@ async def chat(request: Request, body: ChatRequest):
             )
         except LLMAuthError:
             final_status = "error"
+            stream_error_cat = "auth_error"
             logger.error("LLM authentication failed (auth_failed). Check backend/.env.")
             yield _sse_event(
                 "error",
@@ -918,6 +1046,7 @@ async def chat(request: Request, body: ChatRequest):
             )
         except LLMRateLimitError:
             final_status = "error"
+            stream_error_cat = "rate_limit"
             logger.warning("LLM rate limit after retries")
             yield _sse_event(
                 "error",
@@ -929,6 +1058,7 @@ async def chat(request: Request, body: ChatRequest):
         except LLMSafetyBlockedError as exc:
             logger.warning("LLM safety/empty response: %s", exc.reason)
             safety_blocked = True
+            stream_error_cat = "safety_blocked"
             fallback = (
                 f"I'm sorry, I couldn't generate a response for that request. "
                 f"Please try rephrasing or contact {settings.COMPANY_NAME} support for help."
@@ -939,6 +1069,7 @@ async def chat(request: Request, body: ChatRequest):
             final_status = "complete"
         except LLMTimeoutOrNetworkError as exc:
             logger.error("LLM timeout/network error: %s", sanitize_error_text(str(exc)))
+            stream_error_cat = "timeout_or_network"
             final_status = "partial" if accumulated else "error"
             yield _sse_event(
                 "error",
@@ -949,6 +1080,7 @@ async def chat(request: Request, body: ChatRequest):
             )
         except Exception:
             logger.exception("Unexpected streaming error")
+            stream_error_cat = "internal_error"
             if accumulated:
                 final_status = "partial"
             else:
@@ -1050,6 +1182,20 @@ async def chat(request: Request, body: ChatRequest):
                     )
                     db.commit()
 
+            reset_latency_tracker(stream_token)
+            if stream_error_cat is None:
+                if client_disconnected:
+                    stream_error_cat = "client_disconnected"
+                elif guard_triggered:
+                    stream_error_cat = "output_blocked"
+                elif final_status != "complete":
+                    stream_error_cat = "internal_error"
+            total_status = "failure" if final_status != "complete" else "success"
+            tracker.flush(
+                status=total_status,
+                error_category=stream_error_cat if total_status == "failure" else None,
+            )
+
         if client_disconnected:
             return
 
@@ -1085,4 +1231,4 @@ async def chat(request: Request, body: ChatRequest):
             },
         )
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return StreamingResponse(event_stream(), media_type="text/event-stream"), True, "success", None

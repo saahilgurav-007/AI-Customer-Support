@@ -10,9 +10,10 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
+from app.latency import get_latency_tracker
 from app.llm.base import EmbeddingProvider
 from app.models import UploadedDocument
-from app.rag.vector_store import SearchHit, VectorStore
+from app.rag.vector_store import SearchHit, VectorStore, VectorStoreLockError
 from app.security import redact_pii
 
 if TYPE_CHECKING:
@@ -274,40 +275,88 @@ class Retriever:
         safe_query = redact_pii(query)
         logger.debug("Retrieving top_k=%d min_score=%s query=%s", k, threshold, safe_query)
 
+        tracker = get_latency_tracker()
         t0 = time.perf_counter()
-        query_vec = self._embedder.embed_query(query)
-        t1 = time.perf_counter()
-        fetch_k = max(k, k * 2) if use_boost else k
-        raw_hits = self._vector_store.search(
-            query_vector=query_vec,
-            top_k=fetch_k,
-            min_score=None if use_boost else threshold,
-        )
-        raw_hits = self._filter_unapproved_uploads(raw_hits)
-        if use_boost and raw_hits:
-            boosted: list[SearchHit] = []
-            for hit in raw_hits:
-                bonus = compute_lexical_boost(
-                    safe_query,
-                    hit.title,
-                    hit.section,
-                    per_token=self._boost_per_token,
-                    cap=self._boost_cap,
+        try:
+            query_vec = self._embedder.embed_query(query)
+        except Exception:
+            embed_ms = (time.perf_counter() - t0) * 1000.0
+            if tracker is not None:
+                tracker.record_stage(
+                    stage="embedding",
+                    duration_ms=embed_ms,
+                    status="failure",
+                    error_category="embedding_error",
                 )
-                new_score = min(1.0, hit.score + bonus)
-                if threshold is not None and new_score < threshold:
-                    continue
-                boosted.append(replace(hit, score=new_score))
-            boosted.sort(key=lambda h: h.score, reverse=True)
-            hits = boosted[:k]
-        else:
-            hits = raw_hits[:k]
+            raise
+        t1 = time.perf_counter()
+        embed_ms = (t1 - t0) * 1000.0
+        if tracker is not None:
+            tracker.record_stage(
+                stage="embedding",
+                duration_ms=embed_ms,
+                status="success",
+            )
+
+        try:
+            fetch_k = max(k, k * 2) if use_boost else k
+            raw_hits = self._vector_store.search(
+                query_vector=query_vec,
+                top_k=fetch_k,
+                min_score=None if use_boost else threshold,
+            )
+            raw_hits = self._filter_unapproved_uploads(raw_hits)
+            if use_boost and raw_hits:
+                boosted: list[SearchHit] = []
+                for hit in raw_hits:
+                    bonus = compute_lexical_boost(
+                        safe_query,
+                        hit.title,
+                        hit.section,
+                        per_token=self._boost_per_token,
+                        cap=self._boost_cap,
+                    )
+                    new_score = min(1.0, hit.score + bonus)
+                    if threshold is not None and new_score < threshold:
+                        continue
+                    boosted.append(replace(hit, score=new_score))
+                boosted.sort(key=lambda h: h.score, reverse=True)
+                hits = boosted[:k]
+            else:
+                hits = raw_hits[:k]
+        except VectorStoreLockError:
+            search_ms = (time.perf_counter() - t1) * 1000.0
+            if tracker is not None:
+                tracker.record_stage(
+                    stage="retrieval",
+                    duration_ms=search_ms,
+                    status="failure",
+                    error_category="vector_store_locked",
+                )
+            raise
+        except Exception:
+            search_ms = (time.perf_counter() - t1) * 1000.0
+            if tracker is not None:
+                tracker.record_stage(
+                    stage="retrieval",
+                    duration_ms=search_ms,
+                    status="failure",
+                    error_category="retrieval_error",
+                )
+            raise
         t2 = time.perf_counter()
+        search_ms = (t2 - t1) * 1000.0
+        if tracker is not None:
+            tracker.record_stage(
+                stage="retrieval",
+                duration_ms=search_ms,
+                status="success",
+            )
 
         return RetrievalOutcome(
             hits=hits,
-            embed_latency_ms=(t1 - t0) * 1000.0,
-            search_latency_ms=(t2 - t1) * 1000.0,
+            embed_latency_ms=embed_ms,
+            search_latency_ms=search_ms,
         )
 
     def retrieve(
