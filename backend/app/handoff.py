@@ -14,6 +14,15 @@ from app.routers.store import MAX_VERIFY_FAILURES_PER_ORDER_1H, MAX_VERIFY_ATTEM
 
 _ORDER_ID_SEARCH_RE = re.compile(r"\b(DMX-\d{6})\b", re.I)
 
+_ORDER_INTENT_NO_ID_RE = re.compile(
+    r"(?:"
+    r"\bwhere\s+is\s+my\s+order\b"
+    r"|\b(?:track|check|find|locate|status\s+of)\s+(?:my\s+|the\s+)?order\b"
+    r"|\border\s+(?:status|tracking|update|location)\b"
+    r")",
+    re.I,
+)
+
 _SAFETY_RE = re.compile(
     r"(?:"
     r"battery\s+(?:is\s+)?(?:swelling|swollen)|swollen\s+battery|swelling\s+battery"
@@ -204,6 +213,7 @@ def evaluate_handoff(
 
     if (
         order_id is None
+        and not _ORDER_INTENT_NO_ID_RE.search(text)
         and len(prior_outcomes) >= 2
         and prior_outcomes[-1] in ("refused", "clarified")
         and prior_outcomes[-2] in ("refused", "clarified")

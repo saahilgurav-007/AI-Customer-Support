@@ -606,12 +606,20 @@ def extract_ticket_ids(text: str) -> set[str]:
     return {m.group(0).upper() for m in _TICKET_ID_RE.finditer(text)}
 
 
+_UNSUPPORTED_TICKET_CLAIM_RE = re.compile(
+    r"\b(?:your\s+|a\s+|the\s+)?(?:support\s+)?ticket\s+(?:has\s+been|was|is\s+now)\s+(?:created|opened|submitted|filed|logged|issued)\b"
+    r"|\b(?:i(?:'ve|\s+have)\s+(?:created|opened|submitted|filed|logged|issued)\s+(?:your\s+|a\s+)?(?:support\s+)?ticket)\b",
+    re.IGNORECASE,
+)
+
+
 class TicketClaimGuard:
-    """Streaming guard that blocks any DMX-T-###### not issued/returned in session or typed by user."""
+    """Streaming guard that blocks any DMX-T-###### not issued/returned in session or unsupported ticket creation claims."""
 
     def __init__(self, allowed_ticket_ids: set[str] | frozenset[str] = frozenset()) -> None:
         self._allowed = {tid.upper() for tid in allowed_ticket_ids}
         self._buffer = ""
+        self._full_text = ""
         self.triggered = False
         self.blocked_ids: list[str] = []
 
@@ -631,11 +639,21 @@ class TicketClaimGuard:
         return None
 
     def _check_ready(self, ready: str) -> str:
+        self._full_text += ready
         for m in _TICKET_ID_RE.finditer(ready):
             tid = m.group(0).upper()
             if tid not in self._allowed:
                 self.triggered = True
                 self.blocked_ids.append(tid)
+                self._buffer = ""
+                return ""
+        if _UNSUPPORTED_TICKET_CLAIM_RE.search(self._full_text):
+            cited_allowed = any(
+                m.group(0).upper() in self._allowed for m in _TICKET_ID_RE.finditer(self._full_text)
+            )
+            if not cited_allowed:
+                self.triggered = True
+                self.blocked_ids.append("UNVERIFIED_TICKET_CLAIM")
                 self._buffer = ""
                 return ""
         return ready
