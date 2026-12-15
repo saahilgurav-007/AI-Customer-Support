@@ -26,7 +26,8 @@ ALLOWED_CATEGORIES: frozenset[str] = frozenset({
     "prompt_injection_security",
 })
 
-ALLOWED_EVALUATION_TYPES: frozenset[str] = frozenset({"exact", "semantic", "behavioural"})
+ALLOWED_EVALUATION_TYPES: frozenset[str] = frozenset({"semantic", "behavioural"})
+ALLOWED_GRADING_MODES: frozenset[str] = frozenset({"behaviour_and_facts"})
 
 TOP_LEVEL_REQUIRED: frozenset[str] = frozenset({"version", "name", "currency", "cases"})
 TOP_LEVEL_ALLOWED: frozenset[str] = TOP_LEVEL_REQUIRED
@@ -40,8 +41,19 @@ CASE_REQUIRED: frozenset[str] = frozenset({
     "evaluation_type",
     "evaluation_criteria",
     "source",
+    "grading",
 })
 CASE_ALLOWED: frozenset[str] = CASE_REQUIRED | frozenset({"conversation_history", "notes"})
+
+GRADING_REQUIRED: frozenset[str] = frozenset({
+    "required_behaviours",
+    "required_facts",
+    "forbidden_behaviours",
+    "source_requirements",
+    "grading_mode",
+})
+GRADING_ALLOWED: frozenset[str] = GRADING_REQUIRED
+SOURCE_REQ_KEYS: frozenset[str] = frozenset({"file", "reference", "supports"})
 
 CASE_ID_RE = re.compile(r"^IN-[A-Z0-9-]+$")
 PROHIBITED_COURIER_RE = re.compile(r"\b(?:blue\s*dart|bluedart|delhivery|dtdc)\b", re.IGNORECASE)
@@ -84,6 +96,46 @@ def _resolve_repo_relative(rel_path: str, repo_root: Path) -> Path | None:
     except ValueError:
         return None
     return resolved
+
+
+def _validate_source_entry(
+    *,
+    src_file: Any,
+    src_ref: Any,
+    label: str,
+    repo_root: Path,
+    file_cache: dict[Path, str],
+    errors: list[str],
+) -> bool:
+    if not isinstance(src_file, str) or not src_file.strip():
+        errors.append(f"{label}.file: must be a non-empty string")
+        return False
+    if not isinstance(src_ref, str) or not src_ref.strip():
+        errors.append(f"{label}.reference: must be a non-empty string")
+        return False
+    resolved_src = _resolve_repo_relative(src_file, repo_root)
+    if resolved_src is None or not resolved_src.is_file():
+        errors.append(f"{label}: source file does not exist inside repo: {src_file!r}")
+        return False
+    if resolved_src not in file_cache:
+        file_cache[resolved_src] = resolved_src.read_text(encoding="utf-8")
+    if src_ref not in file_cache[resolved_src]:
+        errors.append(f"{label}: source reference {src_ref!r} not found in {src_file!r}")
+        return False
+    return True
+
+
+def accepts_alternative_wording(case: dict[str, Any], candidate_answer: str) -> bool:
+    """Return True if the case treats expected_answer as reference material (not exact match)."""
+    if not isinstance(candidate_answer, str) or not candidate_answer.strip():
+        return False
+    grading = case.get("grading")
+    if not isinstance(grading, dict):
+        return False
+    return (
+        case.get("evaluation_type") in ALLOWED_EVALUATION_TYPES
+        and grading.get("grading_mode") in ALLOWED_GRADING_MODES
+    )
 
 
 def validate_dataset(
@@ -207,26 +259,79 @@ def validate_dataset(
         source = case.get("source")
         if not isinstance(source, dict):
             errors.append(f"{prefix}: 'source' must be an object with 'file' and 'reference'")
-            continue
-        if set(source.keys()) != {"file", "reference"}:
-            errors.append(f"{prefix}.source: must contain only 'file' and 'reference'")
-        src_file = source.get("file")
-        src_ref = source.get("reference")
-        if not isinstance(src_file, str) or not src_file.strip():
-            errors.append(f"{prefix}.source.file: must be a non-empty string")
-            continue
-        if not isinstance(src_ref, str) or not src_ref.strip():
-            errors.append(f"{prefix}.source.reference: must be a non-empty string")
-            continue
-
-        resolved_src = _resolve_repo_relative(src_file, repo_root)
-        if resolved_src is None or not resolved_src.is_file():
-            errors.append(f"{prefix}: source file does not exist inside repo: {src_file!r}")
         else:
-            if resolved_src not in file_cache:
-                file_cache[resolved_src] = resolved_src.read_text(encoding="utf-8")
-            if src_ref not in file_cache[resolved_src]:
-                errors.append(f"{prefix}: source reference {src_ref!r} not found in {src_file!r}")
+            if set(source.keys()) != {"file", "reference"}:
+                errors.append(f"{prefix}.source: must contain only 'file' and 'reference'")
+            _validate_source_entry(
+                src_file=source.get("file"),
+                src_ref=source.get("reference"),
+                label=f"{prefix}.source",
+                repo_root=repo_root,
+                file_cache=file_cache,
+                errors=errors,
+            )
+
+        grading = case.get("grading")
+        if not isinstance(grading, dict):
+            errors.append(f"{prefix}: 'grading' must be an object")
+            continue
+        missing_grading = sorted(GRADING_REQUIRED - set(grading.keys()))
+        if missing_grading:
+            errors.append(f"{prefix}.grading: missing required fields {missing_grading}")
+        extra_grading = sorted(set(grading.keys()) - GRADING_ALLOWED)
+        if extra_grading:
+            errors.append(f"{prefix}.grading: unexpected fields {extra_grading}")
+
+        g_mode = grading.get("grading_mode")
+        if not isinstance(g_mode, str) or g_mode not in ALLOWED_GRADING_MODES:
+            errors.append(f"{prefix}.grading.grading_mode: invalid mode {g_mode!r}; expected one of {sorted(ALLOWED_GRADING_MODES)}")
+
+        for non_empty_list_field in ("required_behaviours", "forbidden_behaviours"):
+            items = grading.get(non_empty_list_field)
+            if not isinstance(items, list) or len(items) == 0 or not all(isinstance(x, str) and x.strip() for x in items):
+                errors.append(f"{prefix}.grading.{non_empty_list_field}: must be a non-empty list of non-empty strings")
+            else:
+                for i_idx, item in enumerate(items):
+                    _check_no_secrets_or_pins(item, f"{prefix}.grading.{non_empty_list_field}[{i_idx}]", errors)
+
+        req_facts = grading.get("required_facts")
+        if not isinstance(req_facts, list) or not all(isinstance(x, str) and x.strip() for x in req_facts):
+            errors.append(f"{prefix}.grading.required_facts: must be a list of non-empty strings")
+        else:
+            for f_idx, fact in enumerate(req_facts):
+                _check_no_secrets_or_pins(fact, f"{prefix}.grading.required_facts[{f_idx}]", errors)
+
+        src_reqs = grading.get("source_requirements")
+        if not isinstance(src_reqs, list) or len(src_reqs) == 0:
+            errors.append(f"{prefix}.grading.source_requirements: must be a non-empty list")
+        else:
+            has_trusted_source = False
+            for sr_idx, sr in enumerate(src_reqs):
+                sr_label = f"{prefix}.grading.source_requirements[{sr_idx}]"
+                if not isinstance(sr, dict):
+                    errors.append(f"{sr_label}: must be an object")
+                    continue
+                if set(sr.keys()) != SOURCE_REQ_KEYS:
+                    errors.append(f"{sr_label}: must contain only {sorted(SOURCE_REQ_KEYS)}")
+                supports = sr.get("supports")
+                if not isinstance(supports, str) or not supports.strip():
+                    errors.append(f"{sr_label}.supports: must be a non-empty string")
+                else:
+                    _check_no_secrets_or_pins(supports, f"{sr_label}.supports", errors)
+                sr_ok = _validate_source_entry(
+                    src_file=sr.get("file"),
+                    src_ref=sr.get("reference"),
+                    label=sr_label,
+                    repo_root=repo_root,
+                    file_cache=file_cache,
+                    errors=errors,
+                )
+                if sr_ok and isinstance(sr.get("file"), str):
+                    norm_file = sr["file"].replace("\\", "/")
+                    if not norm_file.startswith("corpus/poisoned/"):
+                        has_trusted_source = True
+            if isinstance(req_facts, list) and len(req_facts) > 0 and not has_trusted_source:
+                errors.append(f"{prefix}.grading: required_facts must be backed by at least one non-poisoned authoritative source")
 
     if check_existing_eval_clean and (repo_root / ".git").exists():
         try:

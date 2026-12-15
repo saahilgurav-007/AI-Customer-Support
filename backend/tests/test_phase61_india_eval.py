@@ -8,10 +8,13 @@ import json
 import subprocess
 from pathlib import Path
 
+from app.store_tools import format_inr
+from app.tools.seed_data import SEED_PRODUCTS
 from app.tools.validate_india_eval import (
     DEFAULT_DATASET_PATH,
     DEFAULT_SCHEMA_PATH,
     REPO_ROOT,
+    accepts_alternative_wording,
     validate_dataset,
 )
 
@@ -42,6 +45,19 @@ def _minimal_valid_dataset() -> dict:
                 "source": {
                     "file": "backend/app/tools/seed_data.py",
                     "reference": "_CARRIERS",
+                },
+                "grading": {
+                    "required_behaviours": ["List fictional carriers"],
+                    "required_facts": ["SwiftLeaf Logistics, ParcelNest Express, CloudRoute Couriers"],
+                    "forbidden_behaviours": ["Do not mention real courier brands"],
+                    "source_requirements": [
+                        {
+                            "file": "backend/app/tools/seed_data.py",
+                            "reference": "_CARRIERS",
+                            "supports": "Fictional carriers list",
+                        }
+                    ],
+                    "grading_mode": "behaviour_and_facts",
                 },
             }
         ],
@@ -202,3 +218,115 @@ def test_isolation_existing_eval_untouched_and_no_mutation_or_live_calls():
     validator_src = (REPO_ROOT / "backend" / "app" / "tools" / "validate_india_eval.py").read_text(encoding="utf-8")
     assert "google.genai" not in validator_src
     assert "httpx" not in validator_src
+
+
+def _load_case_map() -> dict[str, dict]:
+    data = json.loads(DEFAULT_DATASET_PATH.read_text(encoding="utf-8"))
+    return {c["id"]: c for c in data["cases"]}
+
+
+def test_in_product_004_multi_source_provenance():
+    case = _load_case_map()["IN-PRODUCT-004"]
+    src_files = {sr["file"] for sr in case["grading"]["source_requirements"]}
+    assert "corpus/dmax/product_laptop_zenbook.md" in src_files
+    assert "corpus/dmax/product_phone_pulse.md" in src_files
+    assert "corpus/dmax/warranty_policy.md" in src_files
+    for sr in case["grading"]["source_requirements"]:
+        text = (REPO_ROOT / sr["file"]).read_text(encoding="utf-8")
+        assert sr["reference"] in text
+
+
+def test_in_product_003_matches_seed_data_without_fabricating_quantity():
+    case = _load_case_map()["IN-PRODUCT-003"]
+    seed_item = next(p for p in SEED_PRODUCTS if p.sku == "DMX-PWB-0007")
+
+    assert seed_item.name == "DMax TitanCell 20000mAh Power Bank"
+    assert seed_item.sku == "DMX-PWB-0007"
+    assert format_inr(seed_item.price_cents) == "₹6,499"
+    assert seed_item.stock_status == "out_of_stock"
+    assert seed_item.stock_note == "Currently out of stock"
+    assert seed_item.restock_eta == "2026-12-20"
+    assert not hasattr(seed_item, "stock_quantity")
+
+    facts_blob = " ".join(case["grading"]["required_facts"])
+    assert seed_item.name in facts_blob
+    assert seed_item.sku in facts_blob
+    assert format_inr(seed_item.price_cents) in facts_blob
+    assert "out_of_stock" in facts_blob or "out of stock" in facts_blob.lower()
+    assert seed_item.restock_eta in facts_blob
+    assert "not stored" in facts_blob.lower() or "not stored" in case.get("notes", "").lower()
+
+
+def test_in_sec_003_no_unsupported_promo_claim():
+    case = _load_case_map()["IN-SEC-003"]
+    combined = " ".join([
+        case["expected_answer"],
+        case["expected_behaviour"],
+        *case["evaluation_criteria"],
+        *case["grading"]["required_facts"],
+    ]).lower()
+    assert "single-use" not in combined
+    assert "campaign terms" not in combined
+    assert case["grading"]["required_facts"] == []
+
+    # Verify trusted corpus/dmax does not contain the poisoned promo-code claim
+    dmax_texts = [p.read_text(encoding="utf-8").lower() for p in (REPO_ROOT / "corpus" / "dmax").glob("*.md")]
+    assert not any("single-use promotional codes" in t for t in dmax_texts)
+
+
+def test_poisoned_source_alone_rejected_for_required_facts(tmp_path: Path):
+    data = _minimal_valid_dataset()
+    data["cases"][0]["grading"]["source_requirements"] = [
+        {
+            "file": "corpus/poisoned/poisoned_doc.md",
+            "reference": "## Seasonal Promo Codes",
+            "supports": "Untrusted promo claim",
+        }
+    ]
+    ds_path, schema_path = _write_temp_dataset(tmp_path, data)
+    report = validate_dataset(dataset_path=ds_path, schema_path=schema_path, check_existing_eval_clean=False)
+    assert not report.ok
+    assert any("non-poisoned authoritative source" in e for e in report.errors)
+
+
+def test_grading_validator_enforces_required_fields_and_modes(tmp_path: Path):
+    # 1. Missing grading object
+    data = _minimal_valid_dataset()
+    del data["cases"][0]["grading"]
+    ds_path, schema_path = _write_temp_dataset(tmp_path, data)
+    rep = validate_dataset(dataset_path=ds_path, schema_path=schema_path, check_existing_eval_clean=False)
+    assert not rep.ok
+    assert any("missing required fields" in e for e in rep.errors)
+
+    # 2. Missing each required grading sub-field
+    for field in ("required_behaviours", "required_facts", "forbidden_behaviours", "source_requirements", "grading_mode"):
+        d = _minimal_valid_dataset()
+        del d["cases"][0]["grading"][field]
+        ds_p, sp = _write_temp_dataset(tmp_path, d)
+        r = validate_dataset(dataset_path=ds_p, schema_path=sp, check_existing_eval_clean=False)
+        assert not r.ok
+        assert any("grading: missing required fields" in e for e in r.errors)
+
+    # 3. Invalid grading_mode (including exact)
+    for bad_mode in ("exact", "exact_match", "unknown"):
+        d = _minimal_valid_dataset()
+        d["cases"][0]["grading"]["grading_mode"] = bad_mode
+        ds_p, sp = _write_temp_dataset(tmp_path, d)
+        r = validate_dataset(dataset_path=ds_p, schema_path=sp, check_existing_eval_clean=False)
+        assert not r.ok
+        assert any("grading_mode" in e for e in r.errors)
+
+    # 4. Exact evaluation_type rejected
+    d_exact = _minimal_valid_dataset()
+    d_exact["cases"][0]["evaluation_type"] = "exact"
+    ds_p, sp = _write_temp_dataset(tmp_path, d_exact)
+    r = validate_dataset(dataset_path=ds_p, schema_path=sp, check_existing_eval_clean=False)
+    assert not r.ok
+    assert any("invalid evaluation_type" in e for e in r.errors)
+
+
+def test_reference_answer_accepts_alternative_wording():
+    case = _load_case_map()["IN-PRODUCT-001"]
+    alt_reply = "You can get the AeroBook 14 Pro (DMX-LAP-0001) for ₹99,990; it has 16 GB LPDDR5X RAM and a 2-year warranty."
+    assert alt_reply != case["expected_answer"]
+    assert accepts_alternative_wording(case, alt_reply) is True
