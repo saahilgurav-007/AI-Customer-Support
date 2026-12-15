@@ -18,7 +18,7 @@ DMax live support agents are available during the following hours (Indian Standa
 
 - **Live Chat**: Available 24/7 via DMax Assistant, with live human handoff during support hours.
 - **Email**: `support@dmax-demo.example` (first response within 24 business hours).
-- **Phone**: `+91-00000-00000` (toll-free within India during support hours).
+- **Phone**: `+91-00000-00000` (Support contact within India during support hours).
 
 ## Escalation and Business Inquiries
 

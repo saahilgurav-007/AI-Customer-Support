@@ -176,7 +176,7 @@ SEED_PRODUCTS: tuple[SeedProduct, ...] = (
     ),
 )
 
-_CARRIERS = ("DMax Express", "Blue Dart", "Delhivery", "DTDC")
+_CARRIERS = ("DMax Express", "SwiftLeaf Logistics", "ParcelNest Express", "CloudRoute Couriers")
 
 
 def parse_corpus_product_prices(corpus_dir: Path | None = None) -> dict[str, tuple[str, int]]:

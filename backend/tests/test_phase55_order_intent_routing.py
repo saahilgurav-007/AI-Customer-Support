@@ -354,7 +354,7 @@ def test_pin_verification_remains_mandatory_for_order_details(tmp_path: Path):
                 placed_at=datetime.now(timezone.utc),
                 pin_hash=pin_hash,
                 pin_salt=pin_salt,
-                carrier="BlueDart",
+                carrier="SwiftLeaf Logistics",
                 tracking_number="BD-SECRET-TRACK-999",
                 total_cents=199900,
             )
