@@ -1,19 +1,76 @@
-# DMax Assistant (Phase 1)
+# DMax Assistant
 
-AI customer support web chat assistant for **DMax**, a fictional B2C online electronics store (portfolio project, synthetic data only).
+**DMax is a fictional store created for demonstration and software evaluation.**
 
-> **Note:** Phase 1 implements the foundation: signed anonymous session tokens, basic AI streaming via Gemini (`google-genai`), traffic control, PII redaction, prompt injection defense, output guard, SQLite + Alembic persistence, and a mobile-first Next.js chat UI. Phase 2+ features (RAG, Qdrant, human handoff, real auth) are intentionally excluded.
+- DMax is not a real commercial retailer.
+- All store, customer, order, product, and ticket data is synthetic.
+- This project is **not deployed** and must not be represented as a production e-commerce service.
+- Demonstration records are documented in [docs/DEMO_DATA.md](docs/DEMO_DATA.md).
+- No real customer information should be used in demonstrations.
+
+**Status: Not deployed. Demonstration and evaluation project.**
 
 ---
 
-## Tech Stack
+## A. Project Overview
 
-- **Backend:** Python 3.11+, FastAPI, `google-genai` SDK, SQLAlchemy 2 + SQLite + Alembic, `pydantic-settings`, `pytest`
-- **Frontend:** Next.js App Router, React, TypeScript, Tailwind CSS + semantic CSS variables (`src/styles/tokens.css`)
+DMax Assistant is a local-first AI customer support web application and staff portal for the fictional **DMax** online electronics store (localized for Indian Rupee `INR` / `₹` pricing, `Asia/Kolkata` `IST` dates, and synthetic carriers).
+
+### Intended Users and Use Cases
+
+- **Customers / Evaluators (`/`)**: Ask product, policy, and troubleshooting questions; check product stock; verify synthetic orders using an Order ID and 6-digit PIN; and confirm support ticket creation or human-support handoffs.
+- **Support Staff (`agent` role on `/staff`)**: Sign in to view, filter, and update support ticket statuses (`open`, `in_progress`, `resolved`, `closed`).
+- **Administrators (`admin` role on `/staff`)**: Perform all agent actions, inspect the staff audit log, and upload, inspect, approve, reject, or revoke custom knowledge-base documents.
 
 ---
 
-## Windows Setup (PowerShell)
+## B. Current Feature Overview
+
+| Feature Area | Implementation Status | Verification Status | Notes |
+|---|---|---|---|
+| Customer-facing chat (`/`) | **IMPLEMENTED** | **TESTED** (mocked backend SSE + Node UI tests) | Streaming SSE chat with citation rendering (`[S#]`), suggestion chips, and retry/error banners (`frontend/src/components/ChatApp.tsx`, `backend/app/routers/chat.py`). |
+| Product information & stock check | **IMPLEMENTED** | **TESTED** (mocked `pytest`) | Allowlisted `check_stock` tool queries SQLite `products` table (`backend/app/store_tools.py`). |
+| Order lookup & PIN verification | **IMPLEMENTED** | **TESTED** (mocked `pytest` + Node UI tests) | Inline `VerificationForm` posts to `POST /api/orders/verify`; salted `scrypt` + `hmac.compare_digest`, 5 attempts/15 min per session, 10 failures/h per order, 30-minute session-bound `OrderVerification` (`backend/app/routers/store.py`). |
+| Order status handling & overdue detection | **IMPLEMENTED** | **TESTED** (mocked `pytest`) | `get_order_status` requires active session `OrderVerification` and computes `overdue` in `Asia/Kolkata` (`backend/app/store_tools.py`). |
+| Support tickets & deterministic handoff | **IMPLEMENTED** | **TESTED** (mocked `pytest` + Node UI tests) | `handoff.py` routes safety, legal, payment, account, explicit human, lockout, and 2x-deflection turns without an LLM call; `PendingActionCard` confirms via `POST /api/actions/confirm`. |
+| Staff dashboard (`/staff`) | **IMPLEMENTED** | **TESTED** (mocked `pytest` + Node UI tests) | Login, ticket list/filter/status updates, and admin-only audit log (`frontend/src/components/StaffApp.tsx`, `backend/app/routers/staff.py`). |
+| Staff document review (`Documents` tab) | **IMPLEMENTED** | **PARTIALLY TESTED** (backend `pytest` + Node unit tests; **NOT TESTED** in browser) | Admin-only upload, view, approve, reject, and revoke (`AdminDocumentsPanel.tsx`). Approve/reject/revoke buttons have not been browser-tested. |
+| RAG retrieval & ingestion | **IMPLEMENTED** | **TESTED** (mocked `pytest`) | Local embedded Qdrant (`LocalQdrantVectorStore`) + `GeminiEmbeddingProvider`, floor gating, lexical boost, and DB-gated approved uploads (`backend/app/rag/`). |
+| Authentication & authorization | **IMPLEMENTED** | **TESTED** (mocked `pytest`) | Customer HMAC-SHA256 anonymous session tokens (`POST /api/session`) isolated from staff opaque SHA-256-hashed bearer tokens (`POST /api/staff/login`) with `agent`/`admin` RBAC. |
+| Database persistence | **IMPLEMENTED** | **TESTED** (mocked `pytest`) | SQLite with SQLAlchemy 2 ORM and Alembic migrations `0001`–`0009` (`backend/app/models.py`, `backend/alembic/versions/`). |
+
+---
+
+## C. Architecture Overview
+
+DMax Assistant uses a decoupled Next.js frontend and FastAPI backend running locally without Docker or Redis:
+
+- **Frontend (`frontend/`)**: Next.js App Router (React + TypeScript + Tailwind CSS) serving `/` (customer chat) and `/staff` (staff portal). Communicates with the backend via REST and Server-Sent Events (SSE).
+- **Backend (`backend/`)**: FastAPI application (`app/main.py`) handling session/staff auth, per-session and per-IP rate limiting, PII redaction, prompt-injection flagging, deterministic handoffs (`app/handoff.py`), RAG orchestration (`app/rag/pipeline.py`), intent-gated tool calling (`app/store_tools.py`), and output guards (`OutputGuard`, `InternalMarkupSanitizer`, `TicketClaimGuard`).
+- **Data Storage**: SQLite (`backend/data/dmax_support.db`) managed via SQLAlchemy 2 and Alembic; embedded local Qdrant (`backend/data/qdrant`) for vector storage.
+- **Model & Embedding Integration**: `google-genai` SDK via `GeminiProvider` and `GeminiEmbeddingProvider` (`backend/app/llm/gemini.py`).
+
+For full details, see:
+- [ARCHITECTURE.md](ARCHITECTURE.md)
+- [TECH_STACK.md](TECH_STACK.md)
+- [SECURITY.md](SECURITY.md)
+- [TEST_REPORT.md](TEST_REPORT.md)
+- [DEPLOYMENT.md](DEPLOYMENT.md)
+- [ROADMAP.md](ROADMAP.md)
+
+---
+
+## D. Technology Overview
+
+- **Frontend**: Next.js (`^15.3.0` declared, `15.5.29` locked), React (`^19.1.0` declared, `19.3.1` locked), TypeScript (`^5.8.2` declared, `5.9.3` locked), Tailwind CSS (`^4.1.0` declared, `4.3.5` locked).
+- **Backend**: Python (`3.14.6` in `.venv`), FastAPI (`>=0.115.0` declared, `0.165.2` installed), Uvicorn (`>=0.32.0` declared, `0.55.0` installed), Pydantic Settings (`>=2.6.0` declared, `2.16.4` installed).
+- **Database & Vector Store**: SQLite, SQLAlchemy (`>=2.0.36` declared, `2.1.10` installed), Alembic (`>=1.14.0` declared, `1.20.1` installed), `qdrant-client` (`>=1.20.0` declared, `1.20.0` installed).
+- **AI / Embeddings**: `google-genai` (`>=1.0.0` declared, `3.7.0` installed).
+- **Testing**: `pytest` (`>=8.3.0` declared, `9.2.0` installed) for backend; Node.js built-in test runner (`node --test`) for frontend helper/static checks.
+
+---
+
+## E. Local Setup (Windows PowerShell)
 
 ### 1. Backend Setup
 
@@ -22,78 +79,47 @@ cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-```
-
-Create `backend\.env` from `backend\.env.example`:
-
-```powershell
 Copy-Item .env.example .env
 ```
 
-> **Windows Tip (Show File Extensions):** In Windows File Explorer, open **View → Show → File name extensions** (or **View → File name extensions** on Windows 10) so you don't accidentally save the file as `.env.txt`. The backend will fail with a clear error if `.env.txt` exists beside `.env.example` and `.env` is missing.
+Edit `backend\.env` and configure the required variables (never commit real secrets):
 
-Edit `backend\.env` and set at least:
-- `GEMINI_API_KEY` — your Google AI Studio Gemini API key (can start with `AQ.` or `AIza`). Get one in [Google AI Studio](https://aistudio.google.com/apikey), click **Copy key**, and paste it without quotes or spaces.
-- `SESSION_SECRET` — a random secret at least 32 characters long (e.g. `python -c "import secrets; print(secrets.token_urlsafe(32))"`)
-- `GEMINI_MODEL` — discovered via `list_models.py` below (prefer a Flash-Lite model)
-
-Verify your API key with one minimal call (`OK` / category, length, and key type — never prints the key):
-
-```powershell
-python scripts/check_key.py
+```env
+GEMINI_API_KEY=YOUR_API_KEY_HERE
+GEMINI_MODEL=YOUR_GEMINI_MODEL_HERE
+SESSION_SECRET=YOUR_RANDOM_32_PLUS_CHAR_SECRET_HERE
 ```
 
-Discover available Gemini models and set `GEMINI_MODEL` in `backend\.env`:
+Optional verification and model discovery scripts (run from `backend\`):
 
 ```powershell
-python scripts/list_models.py
+.\.venv\Scripts\python.exe scripts/check_key.py
+.\.venv\Scripts\python.exe scripts/list_models.py
 ```
 
-### Database Creation & Migrations
-
-The backend automatically creates `backend/data/` and runs Alembic migrations on first startup if the database schema is not initialized yet. You can also run migrations manually from `backend\`:
+Initialize/migrate the database, seed synthetic store data, and (when `GEMINI_API_KEY` is configured) ingest the corpus into local Qdrant:
 
 ```powershell
-alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m app.tools.seed_data
+.\.venv\Scripts\python.exe -m app.rag.ingest
 ```
 
-Both the FastAPI app and Alembic resolve `DATABASE_URL` to the exact same absolute path (`backend/data/dmax_support.db` by default) regardless of working directory.
-
-Start the backend server:
+Create a local staff account if using `/staff` (prompts interactively for password):
 
 ```powershell
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3
+.\.venv\Scripts\python.exe -m app.tools.staff create --username agent1 --role agent
 ```
 
-Check today's usage stats:
+Start the backend server on `http://127.0.0.1:8000`:
 
 ```powershell
-python -m app.tools.stats
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3
 ```
-
-Scan tracked files and staged changes for accidental secrets before committing (from repo root):
-
-```powershell
-.\backend\.venv\Scripts\python.exe scripts/check_no_secrets.py
-```
-
-### Effective Defaults
-
-| Setting | Default | Notes |
-|---|---|---|
-| `RATE_LIMIT_PER_MIN` | `15` | Per-session and per-IP token bucket capacity/refill per minute |
-| `GLOBAL_DAILY_REQUEST_CAP` | `500` | Persisted in `usage_log` (resets midnight PT); **must be set below the Gemini free-tier daily limit shown in AI Studio** |
-| `SESSION_TOKEN_BUDGET` | `30000` | Max input + output tokens per anonymous session |
-| `SESSION_TTL_MINUTES` | `60` | Signed session token lifetime (`1`–`1440`) |
-| `MAX_CONCURRENT_LLM_CALLS` | `3` | Async semaphore limit for concurrent Gemini streams |
-| `HISTORY_TOKEN_BUDGET` | `4000` | Max conversation history tokens sent per request |
-| `ALLOWED_ORIGINS` | `http://localhost:3000` | CORS allowed origins (comma-separated or JSON array) |
-| `APP_NAME` | `DMax Assistant` | Assistant display name |
-| `COMPANY_NAME` | `DMax` | Store name used in system prompt and fallbacks |
 
 ### 2. Frontend Setup
 
-If PowerShell blocks `npm.ps1`, use `npm.cmd` and `npx.cmd`:
+If PowerShell blocks `npm.ps1`, use `npm.cmd`:
 
 ```powershell
 cd frontend
@@ -101,61 +127,66 @@ npm.cmd install
 npm.cmd run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+Open `http://localhost:3000` for customer chat or `http://localhost:3000/staff` for the staff portal.
 
-Optional frontend env vars (`frontend\.env.local`):
+Optional frontend environment variables (`frontend\.env.local`):
 - `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000`
 - `NEXT_PUBLIC_APP_NAME=DMax Assistant`
 
-### Demoing Store, Verification & Escalation Flows
-
-1. Seed synthetic store data (idempotent; writes fictional order IDs & 6-digit PINs to `docs/DEMO_DATA.md`):
-   ```powershell
-   cd backend; .\.venv\Scripts\python.exe -m app.tools.seed_data; cd ..
-   ```
-2. Start the backend (`uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3`) and frontend (`cd frontend; npm.cmd run dev`), then open [http://localhost:3000](http://localhost:3000).
-3. Try the Phase 3A/3B flows using fictional items/orders from `docs/DEMO_DATA.md`:
-   - **Stock check**: `"Is the DMax TitanCell 20000mAh Power Bank in stock?"` (shows `"Checking stock..."` indicator, returns live DB stock/restock ETA).
-   - **Verified order lookup**: `"What is the status of order DMX-100001?"` -> opens the inline verification form (`needs_verification`) -> enter `DMX-100001` and its 6-digit PIN from `docs/DEMO_DATA.md` -> form clears PIN, closes, and sends `"Please check the status of order DMX-100001."` -> returns status from `get_order_status`.
-   - **Handoff & ticket confirmation**: Click the `"Talk to a person"` chip (or ask `"I was charged twice for my order"` / safety triggers) -> displays empathetic lead-in and confirmation card (`Confirm` / `Cancel`) -> confirming displays the created `DMX-T-XXXXXX` ticket ID.
-   - **Admin ticket inspection**: `cd backend; .\.venv\Scripts\python.exe -m app.tools.tickets list`.
-
-### Staff Portal (`/staff`)
-
-1. Create a staff account from `backend\` (interactive password prompt):
-   ```powershell
-   cd backend; .\.venv\Scripts\python.exe -m app.tools.staff create --username agent1 --role agent; cd ..
-   ```
-   (Use `--role admin` for an administrator account that can also view the Audit Log.)
-2. Start the backend (`uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3`) and frontend (`cd frontend; npm.cmd run dev`).
-3. Open [http://localhost:3000/staff](http://localhost:3000/staff) and sign in to filter tickets, inspect details, update ticket statuses, and (for admins) review the staff audit log.
+See [DEPLOYMENT.md](DEPLOYMENT.md) for full local setup details and troubleshooting.
 
 ---
 
-## Testing
+## F. Testing
 
-### Backend (Mocked Provider)
+### Backend Test Suite (Mocked Provider)
 
 ```powershell
 cd backend
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-### Backend (Live Smoke Test)
+Latest verified run: **254 passed, 1 skipped** (`test_live_gemini_smoke` skipped when `RUN_LIVE` is unset), exit code `0`.
 
-```powershell
-cd backend
-$env:RUN_LIVE="1"
-.\.venv\Scripts\python.exe -m pytest tests/test_live_smoke.py -v
-```
+### Frontend Build & Unit Checks
 
-### Frontend Verification
+Production build verification (distinguish from a browser test suite):
 
 ```powershell
 cd frontend
-npm.cmd run lint
-npm.cmd run typecheck
-npm.cmd run check-contrast
-node --test scripts/chat-ui.test.mjs scripts/staff-ui.test.mjs
 npm.cmd run build
 ```
+
+Frontend Node unit/static tests (does not launch a browser):
+
+```powershell
+cd frontend
+node --test scripts/chat-ui.test.mjs scripts/staff-ui.test.mjs
+```
+
+See [TEST_REPORT.md](TEST_REPORT.md) for raw outputs, dataset details, and testing limitations.
+
+---
+
+## G. Demo Data
+
+All synthetic products, order IDs, and 6-digit demo PINs are documented in [docs/DEMO_DATA.md](docs/DEMO_DATA.md). Do not copy demo PINs or credentials into other documentation or use real customer data.
+
+---
+
+## H. Project Status
+
+`Status: Not deployed. Demonstration and evaluation project.`
+
+---
+
+## I. Not Tested / Known Limitations
+
+1. Responsive layout has not been checked at 360 px width.
+2. Dark mode has not been tested.
+3. Keyboard-only accessibility and navigation have not been tested.
+4. Offline behaviour has not been tested.
+5. Staff document screen approve, reject and revoke buttons have not been browser-tested.
+6. Support tickets without an order ID can be duplicated. The current limit is three tickets per session per hour. (This is a per-session rate limit, not deduplication or guaranteed duplicate prevention.)
+7. Order replies take approximately 7–8 seconds in two sampled runs. Most of the measured latency is attributed to Gemini model calls. This is a small sample, not a general performance guarantee.
+8. No linters or type checkers have been run beyond the frontend build.
